@@ -1,0 +1,30 @@
+services:
+  caddy:
+    image: docker.io/library/caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - frontend
+  frontend:
+    restart: unless-stopped
+    build:
+      args:
+        VITE_API_URL: ""
+  backend:
+    restart: unless-stopped
+    environment:
+      PUBLIC_APP_URL: https://lesspapermoreimpact.com
+      CLERK_AUTHORIZED_PARTIES: https://lesspapermoreimpact.com
+  ai-service:
+    restart: unless-stopped
+  storage-ai-service:
+    restart: unless-stopped
+volumes:
+  caddy-data:
+  caddy-config:
