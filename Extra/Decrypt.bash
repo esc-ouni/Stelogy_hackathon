@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ ${1:-} == -h || ${1:-} == --help ]]; then
-    printf 'Usage: %s\nDecrypts Backend/.env.enc to Backend/.env. Set ENV_PASSPHRASE or enter it when prompted.\n' "$0"
+    printf 'Usage: %s\nDecrypts Extra/.env.enc to Extra/.env. Set ENV_PASSPHRASE or enter it when prompted.\n' "$0"
     exit 0
 fi
 if (( $# != 0 )); then
@@ -11,11 +11,11 @@ if (( $# != 0 )); then
 fi
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-input="$repo_root/Backend/.env.enc"
-output="$repo_root/Backend/.env"
+input="$repo_root/Extra/.env.enc"
+output="$repo_root/Extra/.env"
 
 if [[ ! -f "$input" || -d "$output" ]]; then
-    printf 'Expected a file at Backend/.env.enc and a file destination at Backend/.env.\n' >&2
+    printf 'Expected a file at Extra/.env.enc and a file destination at Extra/.env.\n' >&2
     exit 1
 fi
 
@@ -31,7 +31,7 @@ fi
 unset ENV_PASSPHRASE
 
 umask 077
-temp_file="$(mktemp "$repo_root/Backend/.env-tmp.XXXXXXXX")"
+temp_file="$(mktemp "$repo_root/Extra/.env-tmp.XXXXXXXX")"
 trap 'rm -f -- "$temp_file"' EXIT
 if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha256 \
     -in "$input" -out "$temp_file" -pass fd:3 3<<<"$passphrase"; then
@@ -39,4 +39,4 @@ if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha256 \
     exit 1
 fi
 mv -f -- "$temp_file" "$output"
-printf 'Decrypted Backend/.env.enc into Backend/.env.\n'
+printf 'Decrypted Extra/.env.enc into Extra/.env.\n'

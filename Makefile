@@ -2,7 +2,7 @@
 COMPOSE ?= docker compose
 # Keep Compose resources grouped under the repository name.
 COMPOSE_PROJECT_NAME ?= $(shell printf "%s" "$(notdir $(CURDIR))" | tr A-Z a-z | tr -cd "a-z0-9_-" | sed "s/^[-_]*//")
-DC = $(COMPOSE) -p $(COMPOSE_PROJECT_NAME) -f Extra/Compose.yaml
+DC = $(COMPOSE) --env-file Extra/.env -p $(COMPOSE_PROJECT_NAME) -f Extra/Compose.yaml
 RH_FLOW_WEB_PORT ?= 8080
 
 .DEFAULT_GOAL := up
