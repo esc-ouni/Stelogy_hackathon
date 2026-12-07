@@ -1,12 +1,17 @@
 services:
   frontend:
-    build: ../Frontend
+    build:
+      context: ../Frontend
+      args:
+        VITE_CLERK_PUBLISHABLE_KEY: ${VITE_CLERK_PUBLISHABLE_KEY:-}
     ports:
       - "127.0.0.1:${RH_FLOW_WEB_PORT:-8080}:80"
     depends_on:
       - backend
   backend:
     build: ../Backend
+    env_file:
+      - ../Backend/.env
     environment:
       DB_PATH: /data/rhflow.sqlite
       SMTP_HOST: mailpit
