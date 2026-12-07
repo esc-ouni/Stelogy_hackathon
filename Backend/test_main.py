@@ -1,26 +1,296 @@
-import sqlite3
-import tempfile
+import asyncio
+import os
 import unittest
-from contextlib import closing
-from pathlib import Path
+from datetime import UTC, datetime
+from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import patch
+from zipfile import ZIP_DEFLATED, ZipFile
 
-from fastapi.testclient import TestClient
+from fastapi import HTTPException
+from sqlalchemy import inspect, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from fastapi.security import HTTPAuthorizationCredentials
 
-from main import app
+from app.main import (
+    app,
+    create_form_email_invitation,
+    health_check,
+    is_valid_docx,
+    migrate_sqlite_schema,
+    request_invitation_code,
+    submit_invited_form,
+    update_invited_respondent_profile,
+    validate_submission,
+    verify_invitation_code,
+)
+from app.database import Base
+from app.form_storage import (
+    form_response_column_name,
+    form_response_table,
+    submission_filter_expression,
+)
+from app.invitations import hash_invitation_token, hash_verification_code
+from app.models import Form, HRUser
+from app.schemas import (
+    EmailInvitationCreate,
+    FormStorageSchema,
+    InvitationCodeVerify,
+    RespondentProfileCreate,
+    StorageFieldSchema,
+    SubmissionCreate,
+)
 
 
-class HealthTests(unittest.TestCase):
-    def test_sqlite_is_available_and_persists_after_app_restart(self):
-        with tempfile.TemporaryDirectory() as directory:
-            database = Path(directory) / "rhflow.sqlite"
-            with patch.dict("os.environ", {"DB_PATH": str(database)}):
-                with TestClient(app) as client:
-                    self.assertEqual(client.get("/api/health").json(), {"ok": True, "database": "sqlite"})
-                    with closing(sqlite3.connect(database)) as connection, connection:
-                        connection.execute("CREATE TABLE sample (value TEXT)")
-                        connection.execute("INSERT INTO sample VALUES ('persisted')")
-                with TestClient(app) as client:
-                    self.assertEqual(client.get("/api/health").status_code, 200)
-                    with closing(sqlite3.connect(database)) as connection:
-                        self.assertEqual(connection.execute("SELECT value FROM sample").fetchone(), ("persisted",))
+def create_minimal_docx() -> bytes:
+    content_types = b"""\
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Override PartName="/word/document.xml"
+    ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>
+"""
+    document = b"<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'/>"
+    buffer = BytesIO()
+    with ZipFile(buffer, "w", ZIP_DEFLATED) as package:
+        package.writestr("[Content_Types].xml", content_types)
+        package.writestr("word/document.xml", document)
+    return buffer.getvalue()
+
+
+class BackendTests(unittest.TestCase):
+    def test_api_health_route_is_available(self):
+        self.assertIn("/api/health", {route.path for route in app.routes})
+        self.assertEqual(asyncio.run(health_check()), {"status": "ok"})
+
+    def test_clerk_hr_and_recipient_invitation_routes_are_available(self):
+        routes = {route.path for route in app.routes}
+        self.assertIn("/api/auth/me", routes)
+        self.assertFalse(any("/api/employer" in route for route in routes))
+        self.assertIn("/api/forms/{form_id}/email-invitations", routes)
+        self.assertIn("/api/public/form-invitations/{token}/verify", routes)
+
+    def test_invitation_tokens_are_hashed_and_codes_use_a_server_secret(self):
+        invitation_token = "one-time-link-token"
+        self.assertNotEqual(hash_invitation_token(invitation_token), invitation_token)
+        with patch.dict(os.environ, {"INVITATION_CODE_SECRET": "x" * 32}):
+            first_hash = hash_verification_code("12345678")
+            self.assertEqual(first_hash, hash_verification_code("12345678"))
+            self.assertNotEqual(first_hash, "12345678")
+        with patch.dict(os.environ, {"INVITATION_CODE_SECRET": ""}):
+            with self.assertRaises(RuntimeError):
+                hash_verification_code("12345678")
+
+    def test_invited_recipient_verifies_email_saves_profile_and_submits(self):
+        async def submit_invited_response():
+            engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+            session_factory = async_sessionmaker(engine, expire_on_commit=False)
+            try:
+                async with engine.begin() as connection:
+                    await connection.run_sync(Base.metadata.create_all)
+                async with session_factory() as db:
+                    hr_user = HRUser(email="hr@example.com", clerk_user_id="clerk_user")
+                    db.add(hr_user)
+                    await db.flush()
+                    form = Form(
+                        owner_id=hr_user.id,
+                        title="Contact details",
+                        description="",
+                        form_fields=[
+                            {
+                                "name": "contact_name",
+                                "label": "Contact name",
+                                "type": "text",
+                                "required": True,
+                                "options": [],
+                                "placeholder": None,
+                            }
+                        ],
+                        status="approved",
+                    )
+                    db.add(form)
+                    await db.commit()
+                    await db.refresh(form)
+
+                    with patch.dict(os.environ, {"INVITATION_CODE_SECRET": "k" * 32}):
+                        with patch("app.main.send_form_invitation") as invitation_email:
+                            invitation = await create_form_email_invitation(
+                                form.id,
+                                EmailInvitationCreate(email="recipient@example.com"),
+                                hr_user,
+                                db,
+                            )
+                        raw_token = invitation_email.call_args.args[2]
+                        with patch("app.main.send_verification_code") as verification_email:
+                            await request_invitation_code(raw_token, db)
+                        code = verification_email.call_args.args[2]
+                        session = await verify_invitation_code(
+                            raw_token,
+                            InvitationCodeVerify(code=code),
+                            db,
+                        )
+                        credentials = HTTPAuthorizationCredentials(
+                            scheme="Bearer",
+                            credentials=session.session_token,
+                        )
+                        await update_invited_respondent_profile(
+                            raw_token,
+                            RespondentProfileCreate(
+                                first_name="Ada",
+                                last_name="Lovelace",
+                            ),
+                            credentials,
+                            db,
+                        )
+                        response = await submit_invited_form(
+                            raw_token,
+                            SubmissionCreate(responses={"contact_name": "Ada"}),
+                            credentials,
+                            db,
+                        )
+                    return invitation, session, response
+            finally:
+                await engine.dispose()
+
+        invitation, session, response = asyncio.run(submit_invited_response())
+        self.assertEqual(invitation.status, "sent")
+        self.assertTrue(session.profile_required)
+        self.assertEqual(response.respondent_type, "employer")
+        self.assertEqual(response.respondent_first_name, "Ada")
+        self.assertEqual(response.responses, {"contact_name": "Ada"})
+
+    def test_docx_validation_rejects_non_docx_and_accepts_docx_package(self):
+        self.assertFalse(is_valid_docx(b"not a Word document"))
+        self.assertTrue(is_valid_docx(create_minimal_docx()))
+
+    def test_submission_requires_fields_and_rejects_unknown_fields(self):
+        form = SimpleNamespace(
+            form_fields=[
+                {"name": "full_name", "label": "Full name", "required": True},
+            ],
+            storage_schema=None,
+        )
+
+        validate_submission(form, {"full_name": "Ada"})
+        with self.assertRaises(HTTPException) as missing_field:
+            validate_submission(form, {})
+        self.assertEqual(missing_field.exception.status_code, 422)
+
+        with self.assertRaises(HTTPException) as unknown_field:
+            validate_submission(form, {"full_name": "Ada", "unexpected": "value"})
+        self.assertEqual(unknown_field.exception.status_code, 422)
+
+    def test_sqlite_checkbox_filter_matches_an_exact_array_value(self):
+        async def query_values():
+            engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+            storage_field = StorageFieldSchema(
+                name="languages",
+                storage_type="text_array",
+                filters=["contains"],
+            )
+            table = form_response_table(
+                "d1f37702-31d4-4898-bf84-83d0837619bd",
+                FormStorageSchema(fields=[storage_field]),
+            )
+            column_name = form_response_column_name(storage_field.name)
+            try:
+                async with engine.begin() as connection:
+                    await connection.run_sync(table.create)
+                    await connection.execute(
+                        table.insert(),
+                        [
+                            {
+                                "submission_id": "submission-1",
+                                "respondent_type": "hr",
+                                "submitted_at": datetime.now(UTC),
+                                column_name: ["Alpha", "Beta"],
+                            }
+                        ],
+                    )
+                    exact_match = await connection.scalar(
+                        select(table.c.submission_id).where(
+                            submission_filter_expression(
+                                table,
+                                storage_field,
+                                "contains",
+                                ["Alpha"],
+                            )
+                        )
+                    )
+                    partial_match = await connection.scalar(
+                        select(table.c.submission_id).where(
+                            submission_filter_expression(
+                                table,
+                                storage_field,
+                                "contains",
+                                ["Al"],
+                            )
+                        )
+                    )
+                return exact_match, partial_match
+            finally:
+                await engine.dispose()
+
+        self.assertEqual(
+            asyncio.run(query_values()),
+            ("submission-1", None),
+        )
+
+    def test_sqlite_migration_adds_clerk_and_storage_columns(self):
+        async def migrate_legacy_schema():
+            engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+            try:
+                async with engine.begin() as connection:
+                    await connection.exec_driver_sql("CREATE TABLE forms (id TEXT PRIMARY KEY)")
+                    await connection.exec_driver_sql("CREATE TABLE hr_users (id TEXT PRIMARY KEY)")
+                    await connection.exec_driver_sql(
+                        "CREATE TABLE form_generation_jobs (id TEXT PRIMARY KEY)"
+                    )
+                    await connection.exec_driver_sql(
+                        "CREATE TABLE form_submissions (id TEXT PRIMARY KEY)"
+                    )
+                    await connection.run_sync(migrate_sqlite_schema)
+                    form_columns = await connection.run_sync(
+                        lambda sync_connection: {
+                            column["name"]
+                            for column in inspect(sync_connection).get_columns("forms")
+                        }
+                    )
+                    user_columns = await connection.run_sync(
+                        lambda sync_connection: {
+                            column["name"]
+                            for column in inspect(sync_connection).get_columns("hr_users")
+                        }
+                    )
+                    job_columns = await connection.run_sync(
+                        lambda sync_connection: {
+                            column["name"]
+                            for column in inspect(sync_connection).get_columns(
+                                "form_generation_jobs"
+                            )
+                        }
+                    )
+                    submission_columns = await connection.run_sync(
+                        lambda sync_connection: {
+                            column["name"]
+                            for column in inspect(sync_connection).get_columns(
+                                "form_submissions"
+                            )
+                        }
+                    )
+                return form_columns, user_columns, job_columns, submission_columns
+            finally:
+                await engine.dispose()
+
+        form_columns, user_columns, job_columns, submission_columns = asyncio.run(
+            migrate_legacy_schema()
+        )
+        self.assertIn("storage_schema", form_columns)
+        self.assertIn("clerk_user_id", user_columns)
+        self.assertIn("document_data", job_columns)
+        self.assertIn("model_id", job_columns)
+        self.assertIn("invitation_id", submission_columns)
+        self.assertIn("respondent_email", submission_columns)
+
+
+if __name__ == "__main__":
+    unittest.main()

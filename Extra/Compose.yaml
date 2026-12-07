@@ -2,8 +2,8 @@ services:
   frontend:
     build:
       context: ../Frontend
-      args:
-        VITE_CLERK_PUBLISHABLE_KEY: ${VITE_CLERK_PUBLISHABLE_KEY:-}
+    env_file:
+      - ../Frontend/.env
     ports:
       - "127.0.0.1:${RH_FLOW_WEB_PORT:-8080}:80"
     depends_on:
@@ -13,16 +13,43 @@ services:
     env_file:
       - ../Backend/.env
     environment:
-      DB_PATH: /data/rhflow.sqlite
-      SMTP_HOST: mailpit
-      SMTP_PORT: "1025"
-    volumes:
-      - rhflow-data:/data
-    depends_on:
-      - mailpit
-  mailpit:
-    image: docker.io/axllent/mailpit:v1.27.8
+      DATABASE_URL: sqlite+aiosqlite:////data/rhflow.db
+      AI_SERVICE_URL: http://ai-service:8001
+      STORAGE_AI_SERVICE_URL: http://storage-ai-service:8002
     ports:
-      - "127.0.0.1:${RH_FLOW_MAILPIT_PORT:-8025}:8025"
+      - "127.0.0.1:${RH_FLOW_API_PORT:-8000}:8000"
+    volumes:
+      - sqlite-data:/data
+    depends_on:
+      ai-service:
+        condition: service_healthy
+      storage-ai-service:
+        condition: service_healthy
+  ai-service:
+    build: ../AIService
+    env_file:
+      - ../AIService/.env
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/health')"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  storage-ai-service:
+    build: ../StorageAIService
+    env_file:
+      - ../AIService/.env
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8002/health')"
+      interval: 10s
+      timeout: 5s
+      retries: 5
 volumes:
-  rhflow-data:
+  sqlite-data:

@@ -1,20 +1,40 @@
 # RH Flow
 
-RH Flow is the STELOGY HR-track prototype for turning Word templates into online forms, approving submissions, collecting signatures in order, and exporting a PDF. This foundation provides the development stack and CI.
+RH Flow is the STELOGY HR-track prototype for turning Word templates into online forms, reviewing them, and recording HR responses.
 
 ## Local development
 
-Copy `Backend/.env.example` to `Backend/.env` and set your Clerk values there. `make` loads this file for Compose interpolation and passes it to the backend container; the frontend receives only `VITE_CLERK_PUBLISHABLE_KEY` as a build argument. The publishable key is public, but never put `CLERK_SECRET_KEY` in a `VITE_` variable. The Compose file lives at `Extra/Compose.yaml`.
+Copy `Frontend/.env.example` to `Frontend/.env` and set `VITE_CLERK_PUBLISHABLE_KEY` to your Clerk publishable key. Vite reads this file locally and during the frontend image build; Compose also loads it for the frontend service. Copy `Backend/.env.example` to `Backend/.env` and configure the backend Clerk values, including `CLERK_SECRET_KEY` and `CLERK_ISSUER`. Copy `AIService/.env.example` to `AIService/.env` and add your `AIHUBMIX_API_KEY` there for document generation and typed response filtering. Clerk is the only user-authentication provider: the backend validates Clerk session tokens, and there is no application JWT secret or Redis dependency. The Clerk secret key stays on the backend; only the publishable key is passed to the frontend.
 
-Run `make up`, then open [RH Flow](http://localhost:8080), [API health](http://localhost:8080/api/health), or [Mailpit](http://localhost:8025). If running Compose directly, load the same env file: `podman compose --env-file Backend/.env -f Extra/Compose.yaml up -d --build`. The Compose backend can reach Mailpit at `mailpit:1025`. Set `RH_FLOW_WEB_PORT` and `RH_FLOW_MAILPIT_PORT` to use alternate host ports.
+Start the stack with:
 
-The frontend is based on the HR workflow UI in the `hrio` project and includes Clerk sign-in/sign-up, a forms dashboard, DOCX generation, form review, and recipient invitation screens. Its API requests use the same origin and are proxied to FastAPI. This repository's backend currently only implements `/api/health`; the HR workflow screens need the corresponding API and Clerk token-verification endpoints ported before those workflows will work. Keep `CLERK_SECRET_KEY` on the backend, never in a `VITE_` variable.
+```sh
+make up
+```
 
-- `make check` builds the frontend and backend images and runs the backend tests.
-- `make build` rebuilds the images. `make restart` restarts existing containers.
-- `make logs` follows all logs. Set `SERVICE=backend` to follow one service.
-- `make status` lists the services.
-- `make stop` stops containers. `make down` removes containers and the Compose network while preserving the named SQLite volume.
+Open [RH Flow](http://localhost:8080) or [API docs](http://localhost:8000/docs). The Compose file is `Extra/Compose.yaml`; to run it directly, use:
+
+```sh
+podman-compose -f Extra/Compose.yaml up -d --build
+```
+
+The backend verifies Clerk session tokens for HR users and stores forms, submissions, invitations, and DOCX generation jobs in a persistent SQLite database. Uploaded DOCX bytes are stored with each queued job, so the single in-process worker can resume queued or interrupted jobs after a restart without RabbitMQ. The AI generation and typed-storage schema services use the configured AIHubMix key. Recipients use per-invitation email verification codes and do not need a Clerk account.
+
+On the form builder, choose an available AIHubMix model, upload a DOCX, and select **Generate draft**. `AI_MODEL` in `AIService/.env` is preselected when it appears in the available model list, and the selected model is saved with each durable SQLite job. Generation streams progress and French form text to the page over WebSocket; completed drafts and job status are stored in SQLite and can be reviewed from the dashboard. Merged DOCX table cells are normalized to avoid duplicate prompt entries while distinct fields with the same label remain distinct. If generation fails, expand **Provider stream diagnostics**; private model reasoning is not exposed. `SCHEMA_AI_MODEL` optionally selects a separate model for typed storage planning, defaulting to `AI_MODEL`.
+
+Compose stores the SQLite file in its persistent `sqlite-data` volume. To send invitations, configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, and `INVITATION_CODE_SECRET` in `Backend/.env`. Use a random `INVITATION_CODE_SECRET` of at least 32 characters and set `PUBLIC_APP_URL` to the address recipients can open. The API reports configuration and mail-delivery errors instead of creating unusable invitations. Clerk authorized parties include the Compose frontend at port 8080 and Vite's port 5173 for local frontend development.
+
+After HR approves a form, they can invite recipients by email. The invitation link is not sufficient to access the form: recipients request an 8-digit code sent to that email, verify it, and enter their name on first use. Each recipient email identity can be reused across forms. HR can track invitations and review both HR and recipient responses.
+
+Approved forms receive a typed response table created from validated schema metadata returned by `storage-ai-service`. The API controls table creation and never executes model-generated SQL or code. HR can filter responses by exact choices, text, and numeric/date ranges. Typed filtering applies to forms approved after it was enabled; legacy responses are not migrated.
+
+## Commands
+
+- `make check` builds the service images and runs backend syntax checks and unit tests.
+- `make build` builds images; `make restart` restarts existing containers.
+- `make logs` follows all logs; set `SERVICE=backend` to follow one service.
+- `make status` lists services.
+- `make stop` stops containers; `make down` removes the containers and network while preserving SQLite data.
 
 ## Contributing
 

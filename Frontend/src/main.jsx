@@ -13,7 +13,7 @@ if (!publishableKey) {
     <main className="auth-page">
       <section className="auth-panel" role="alert">
         <h1>Clerk is not configured.</h1>
-        <p className="muted">Set VITE_CLERK_PUBLISHABLE_KEY and restart the frontend.</p>
+        <p className="muted">Set VITE_CLERK_PUBLISHABLE_KEY in Frontend/.env, then restart Vite or rebuild the frontend.</p>
       </section>
     </main>,
   );
