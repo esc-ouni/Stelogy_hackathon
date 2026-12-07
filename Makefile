@@ -1,5 +1,9 @@
 # RH Flow — local Compose workflow
 COMPOSE ?= docker compose
+# Keep the project name tied to the repository so the existing SQLite volume is reused.
+COMPOSE_PROJECT_NAME ?= $(shell printf "%s" "$(notdir $(CURDIR))" | tr A-Z a-z | tr -cd "a-z0-9_-" | sed "s/^[-_]*//")
+COMPOSE_ENV = $(if $(wildcard .env),--env-file "$(abspath .env)")
+DC = $(COMPOSE) $(COMPOSE_ENV) -p $(COMPOSE_PROJECT_NAME) -f Extra/Compose.yaml
 RH_FLOW_WEB_PORT ?= 8080
 RH_FLOW_MAILPIT_PORT ?= 8025
 
@@ -31,58 +35,58 @@ help:
 
 # Lifecycle
 up:
-	$(COMPOSE) up --build -d
+	$(DC) up --build -d
 	@printf '%s\n' 'RH Flow  http://localhost:$(RH_FLOW_WEB_PORT)' \
 		'Mailpit  http://localhost:$(RH_FLOW_MAILPIT_PORT)'
 
 stop:
-	$(COMPOSE) stop
+	$(DC) stop
 
 down:
-	$(COMPOSE) down
+	$(DC) down
 
 restart:
-	$(COMPOSE) restart
+	$(DC) restart
 
 re:
 	$(MAKE) down
 	$(MAKE) up
 
 build:
-	$(COMPOSE) build
+	$(DC) build
 
 rebuild:
-	$(COMPOSE) build --no-cache
+	$(DC) build --no-cache
 
 clean:
-	$(COMPOSE) down --rmi local
+	$(DC) down --rmi local
 
 # Logs and status
 logs:
-	$(COMPOSE) logs --follow $(SERVICE)
+	$(DC) logs --follow $(SERVICE)
 
 logs-be:
-	$(COMPOSE) logs --follow backend
+	$(DC) logs --follow backend
 
 logs-fe:
-	$(COMPOSE) logs --follow frontend
+	$(DC) logs --follow frontend
 
 logs-mail:
-	$(COMPOSE) logs --follow mailpit
+	$(DC) logs --follow mailpit
 
 status:
-	$(COMPOSE) ps
+	$(DC) ps
 
 monitor:
-	$(COMPOSE) exec -T backend python -c "from urllib.request import urlopen; print(urlopen('http://127.0.0.1:8000/api/health', timeout=5).read().decode())"
+	$(DC) exec -T backend python -c "from urllib.request import urlopen; print(urlopen('http://127.0.0.1:8000/api/health', timeout=5).read().decode())"
 
 # Shells and checks
 shell-be:
-	$(COMPOSE) exec backend sh
+	$(DC) exec backend sh
 
 shell-fe:
-	$(COMPOSE) exec frontend sh
+	$(DC) exec frontend sh
 
 check: build
-	$(COMPOSE) run --rm --no-deps -T -e DB_PATH=/tmp/rhflow-check.sqlite backend \
+	$(DC) run --rm --no-deps -T -e DB_PATH=/tmp/rhflow-check.sqlite backend \
 		sh -c 'python -m compileall -q . && python -m unittest -v'

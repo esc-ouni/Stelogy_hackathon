@@ -4,6 +4,8 @@ RH Flow is the STELOGY HR-track prototype for turning Word templates into online
 
 ## Local development
 
+Run the Make targets from the repository root. The Compose file lives at `Extra/Compose.yaml`.
+
 Run `make up`, then open [RH Flow](http://localhost:8080), [API health](http://localhost:8080/api/health), or [Mailpit](http://localhost:8025). The Compose backend can reach Mailpit at `mailpit:1025`. Set `RH_FLOW_WEB_PORT` and `RH_FLOW_MAILPIT_PORT` to use alternate host ports.
 
 - `make check` builds the frontend and backend images and runs the backend tests.
