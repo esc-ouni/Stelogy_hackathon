@@ -2,7 +2,7 @@
 COMPOSE ?= docker compose
 # Keep the project name tied to the repository so the existing SQLite volume is reused.
 COMPOSE_PROJECT_NAME ?= $(shell printf "%s" "$(notdir $(CURDIR))" | tr A-Z a-z | tr -cd "a-z0-9_-" | sed "s/^[-_]*//")
-COMPOSE_ENV = $(if $(wildcard .env),--env-file "$(abspath .env)")
+COMPOSE_ENV = $(if $(wildcard Backend/.env),--env-file "$(abspath Backend/.env)")
 DC = $(COMPOSE) $(COMPOSE_ENV) -p $(COMPOSE_PROJECT_NAME) -f Extra/Compose.yaml
 RH_FLOW_WEB_PORT ?= 8080
 RH_FLOW_MAILPIT_PORT ?= 8025

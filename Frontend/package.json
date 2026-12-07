@@ -8,8 +8,10 @@
     "build": "vite build"
   },
   "dependencies": {
-    "react": "19.1.0",
-    "react-dom": "19.1.0"
+    "@clerk/react": "^6.20.1",
+    "react": "^19.1.4",
+    "react-dom": "^19.1.4",
+    "react-router-dom": "^7.18.7"
   },
   "devDependencies": {
     "vite": "6.4.6"
