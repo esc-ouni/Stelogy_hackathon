@@ -48,7 +48,7 @@ function AuthPage({ mode }) {
         <div className="auth-content">
           <span className="eyebrow">HR WORKSPACE</span>
           <h1>{isSignIn ? "Make paperwork work for you." : "Create your HR account."}</h1>
-          <p className="muted">Manage form reviews, complete assessments, and collect employer responses.</p>
+          <p className="muted">Manage form reviews and record HR responses.</p>
           <div className="clerk-auth">
             {isSignIn
               ? <SignIn routing="path" path="/sign-in" signUpUrl="/sign-up" fallbackRedirectUrl="/dashboard" />
@@ -62,7 +62,7 @@ function AuthPage({ mode }) {
         <div className="art-copy">
           <span className="art-pill"><span className="status-dot" /> DOCUMENTS, REIMAGINED</span>
           <h2>From static pages<br />to <em>smart experiences.</em></h2>
-          <p>Review every form before sharing it with employers.</p>
+          <p>Review every generated form before using it.</p>
           <div className="paper-preview">
             <div className="paper-header"><span className="paper-icon">F</span><span className="paper-lines"><i /><i /></span><span className="paper-dots">•••</span></div>
             <div className="paper-title" />
@@ -116,7 +116,6 @@ function Dashboard({ token }) {
   const navigate = useNavigate();
   const [forms, setForms] = useState([]);
   const [jobs, setJobs] = useState([]);
-  const [emailInvitations, setEmailInvitations] = useState([]);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -124,13 +123,11 @@ function Dashboard({ token }) {
     Promise.all([
       apiRequest("/api/forms", { token }),
       apiRequest("/api/form-generation-jobs", { token }),
-      apiRequest("/api/form-email-invitations", { token }),
     ])
-      .then(([formResult, jobResult, invitationResult]) => {
+      .then(([formResult, jobResult]) => {
         if (active) {
           setForms(formResult);
           setJobs(jobResult);
-          setEmailInvitations(invitationResult);
         }
       })
       .catch((requestError) => { if (active) setError(requestError.message); });
@@ -143,11 +140,11 @@ function Dashboard({ token }) {
   return (
     <div className="page-content dashboard-page">
       <div className="welcome-row">
-        <div><span className="eyebrow">HR FORM MANAGEMENT</span><h1>Your workspace</h1><p className="muted">Review forms and manage employer responses.</p></div>
+        <div><span className="eyebrow">HR FORM MANAGEMENT</span><h1>Your workspace</h1><p className="muted">Review forms and record HR responses.</p></div>
         <button className="button button-primary" onClick={() => navigate("/generate")}><span className="button-plus">＋</span> Create a form</button>
       </div>
       <section className="welcome-banner">
-        <div className="banner-copy"><span className="banner-kicker">REVIEW BEFORE SHARING</span><h2>Requirements to<br /><em>ready-to-send forms.</em></h2><p>Approve a draft, complete it, and invite employers securely.</p><button className="button button-light" onClick={() => navigate("/generate")}>Create a form <span>→</span></button></div>
+        <div className="banner-copy"><span className="banner-kicker">REVIEW BEFORE USE</span><h2>Requirements to<br /><em>ready-to-use forms.</em></h2><p>Approve a draft, then complete it as an HR user.</p><button className="button button-light" onClick={() => navigate("/generate")}>Create a form <span>→</span></button></div>
         <div className="banner-art" aria-hidden="true"><div className="banner-circle circle-one" /><div className="banner-circle circle-two" /><div className="banner-doc"><div className="doc-fold" /><span /><span /><span /><div className="doc-field" /><span /><span className="doc-short" /><div className="doc-action" /></div><div className="floating-check">✓</div><div className="floating-spark">✳</div></div>
         <span className="banner-orb" />
       </section>
@@ -155,28 +152,10 @@ function Dashboard({ token }) {
       <section className="stats-grid" aria-label="Workspace statistics">
         <article className="stat-card"><div className="stat-top"><span>Total forms</span><span className="stat-icon violet">▤</span></div><strong>{forms.length}</strong><span className="stat-detail">Saved to your workspace</span></article>
         <article className="stat-card"><div className="stat-top"><span>Awaiting approval</span><span className="stat-icon blue">◷</span></div><strong>{pendingCount}</strong><span className="stat-detail">Review and approve to continue</span></article>
-        <article className="stat-card"><div className="stat-top"><span>Approved</span><span className="stat-icon green">✓</span></div><strong>{approvedCount}</strong><span className="stat-detail">Ready for HR and employer responses</span></article>
+        <article className="stat-card"><div className="stat-top"><span>Approved</span><span className="stat-icon green">✓</span></div><strong>{approvedCount}</strong><span className="stat-detail">Ready for HR responses</span></article>
       </section>
       <section className="recent-section">
-        <div className="section-title-row"><div><h2>Email invitation tracking</h2><p className="muted">Only the assigned email recipient can verify and submit a form.</p></div></div>
-        {emailInvitations.length ? (
-          <div className="form-list">
-            {emailInvitations.map((invitation) => (
-              <Link className="form-list-item" to={`/forms/${invitation.form_id}`} key={invitation.id}>
-                <span className="form-list-icon">↗</span>
-                <span className="form-list-copy">
-                  <strong>{invitation.form_title}</strong>
-                  <small>{invitation.recipient_email}{invitation.first_name ? ` · ${invitation.first_name} ${invitation.last_name}` : ""}</small>
-                </span>
-                <span className={`status-pill ${invitation.status}`}>{invitation.status === "in_progress" ? "In progress" : invitation.status === "submitted" ? "Submitted" : "Sent"}</span>
-                <span className="form-list-arrow">→</span>
-              </Link>
-            ))}
-          </div>
-        ) : <div className="empty-state compact-empty"><strong>No email invitations yet</strong><p>Send an approved form to an employer by email to track their response here.</p></div>}
-      </section>
-      <section className="recent-section">
-        <div className="section-title-row"><div><h2>Your forms</h2><p className="muted">Review status and employer response progress</p></div></div>
+        <div className="section-title-row"><div><h2>Your forms</h2><p className="muted">Review status and HR response progress</p></div></div>
         {error && <div className="message message-error" role="alert">{error}</div>}
         {forms.length ? (
           <div className="form-list">
@@ -432,8 +411,8 @@ function GeneratePage({ token }) {
 
   return (
     <div className="page-content generate-page">
-      <div className="generate-heading"><span className="eyebrow">FORM BUILDER</span><h1>Create a new form</h1><p className="muted">Generate a draft for HR review before sharing it with employers.</p></div>
-      <div className="stepper"><div className="step active"><span>1</span><div><strong>Upload document</strong><small>Add your source DOCX file</small></div></div><span className="step-line" /><div className="step"><span>2</span><div><strong>HR review</strong><small>Approve the generated draft</small></div></div><span className="step-line" /><div className="step"><span>3</span><div><strong>Collect responses</strong><small>Invite employers to respond</small></div></div></div>
+      <div className="generate-heading"><span className="eyebrow">FORM BUILDER</span><h1>Create a new form</h1><p className="muted">Generate a draft for HR review before completing it.</p></div>
+      <div className="stepper"><div className="step active"><span>1</span><div><strong>Upload document</strong><small>Add your source DOCX file</small></div></div><span className="step-line" /><div className="step"><span>2</span><div><strong>HR review</strong><small>Approve the generated draft</small></div></div><span className="step-line" /><div className="step"><span>3</span><div><strong>Record response</strong><small>Complete the form as HR</small></div></div></div>
       <section className="upload-card">
         <div className="upload-card-heading"><div><h2>Upload your document</h2><p className="muted">Choose a DOCX form to convert into interactive fields.</p></div><span className="file-format">.DOCX</span></div>
         <div className="model-selector">
@@ -622,10 +601,10 @@ function FormDetailPage({ token }) {
   const { formId } = useParams();
   const [form, setForm] = useState(null);
   const [submissions, setSubmissions] = useState([]);
-  const [filterValues, setFilterValues] = useState({});
-  const [appliedFilters, setAppliedFilters] = useState([]);
   const [emailInvitations, setEmailInvitations] = useState([]);
   const [recipientEmail, setRecipientEmail] = useState("");
+  const [filterValues, setFilterValues] = useState({});
+  const [appliedFilters, setAppliedFilters] = useState([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -704,7 +683,7 @@ function FormDetailPage({ token }) {
     try {
       const updated = await apiRequest(`/api/forms/${formId}/approve`, { token, method: "POST" });
       setForm(updated);
-      setNotice("Form approved. You can now submit an HR response or email it to employers.");
+      setNotice("Form approved. You can now submit an HR response or invite recipients.");
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -733,7 +712,7 @@ function FormDetailPage({ token }) {
         body: JSON.stringify({ email: recipientEmail }),
       });
       setRecipientEmail("");
-      setNotice("Invitation email sent. The recipient must also verify a code sent to that email address.");
+      setNotice("Invitation email sent. The recipient must verify a code sent to that email.");
       await loadForm();
     } catch (requestError) {
       setError(requestError.message);
@@ -757,37 +736,37 @@ function FormDetailPage({ token }) {
       <section className="upload-card">
         <div className="upload-card-heading"><div><h2>Review the form</h2><p className="muted">{form.fields.length} fields generated from the source document.</p></div></div>
         {form.fields.length ? <div className="form-review-fields">{form.fields.map((field) => <div className="review-field" key={field.name}><div><strong>{field.label}{field.required && <span className="required-mark"> *</span>}</strong><small>{field.type}{field.options?.length ? ` · ${field.options.join(", ")}` : ""}</small></div><span className="review-required">{field.required ? "Required" : "Optional"}</span></div>)}</div> : <p className="preview-empty">This form has no fields to review.</p>}
-        {form.status === "pending_review" && <div className="upload-footer"><span>Approve this draft to enable submissions and employer invitations.</span><button className="button button-primary" disabled={busy} onClick={approveForm}>{busy ? "Approving…" : "Approve form"} <span>✓</span></button></div>}
+        {form.status === "pending_review" && <div className="upload-footer"><span>Approve this draft to enable responses and invitations.</span><button className="button button-primary" disabled={busy} onClick={approveForm}>{busy ? "Approving…" : "Approve form"} <span>✓</span></button></div>}
       </section>
       {form.status === "approved" && (
         <>
           <section className="generated-preview">
-            <div className="generated-preview-heading"><div><span className="eyebrow">HR RESPONSE</span><h2>Complete this form as HR</h2><p>Your answers are stored separately from employer submissions.</p></div></div>
+            <div className="generated-preview-heading"><div><span className="eyebrow">HR RESPONSE</span><h2>Complete this form as HR</h2><p>Your answers are saved to this form.</p></div></div>
             <FormEntry fields={form.fields} onSubmit={submitAsHR} submitLabel="Save HR response" />
           </section>
           <section className="upload-card employer-invite-card">
-            <div className="upload-card-heading"><div><h2>Send form by email</h2><p className="muted">A private link goes to this address. Opening a forwarded link alone is not enough to access the form.</p></div></div>
+            <div className="upload-card-heading"><div><h2>Invite a recipient</h2><p className="muted">The recipient verifies their email before opening the form.</p></div></div>
             <form className="assignment-form" onSubmit={sendInvitation}>
-              <label htmlFor="employer-email">Employer email</label>
+              <label htmlFor="recipient-email">Recipient email</label>
               <div className="invite-link-row">
-                <input id="employer-email" type="email" value={recipientEmail} onChange={(event) => setRecipientEmail(event.target.value)} required placeholder="employer@company.com" />
+                <input id="recipient-email" type="email" value={recipientEmail} onChange={(event) => setRecipientEmail(event.target.value)} required placeholder="name@company.com" />
                 <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Sending…" : "Send invitation"}</button>
               </div>
             </form>
             <div className="assignment-list">
-              <h3>Employer invitations</h3>
+              <h3>Invitations</h3>
               {emailInvitations.length ? emailInvitations.map((invitation) => (
                 <div className="assignment-row" key={invitation.id}>
-                  <span><strong>{invitation.recipient_email}</strong><small>{invitation.first_name ? `${invitation.first_name} ${invitation.last_name}` : "Name pending email verification"}</small></span>
+                  <span><strong>{invitation.recipient_email}</strong><small>{invitation.first_name ? `${invitation.first_name} ${invitation.last_name}` : "Name pending verification"}</small></span>
                   <span className={`status-pill ${invitation.status}`}>{invitation.status === "in_progress" ? "In progress" : invitation.status === "submitted" ? "Submitted" : "Sent"}</span>
                 </div>
-              )) : <p className="preview-empty">No employer invitations sent yet.</p>}
+              )) : <p className="preview-empty">No invitations sent yet.</p>}
             </div>
           </section>
         </>
       )}
       <section className="recent-section">
-        <div className="section-title-row"><div><h2>Submitted responses</h2><p className="muted">HR and employer responses stored for this form</p></div><span className="field-count">{submissions.length} total</span></div>
+        <div className="section-title-row"><div><h2>Submitted responses</h2><p className="muted">HR and invited recipient submissions</p></div><span className="field-count">{submissions.length} total</span></div>
         {form.storage_schema && (
           <form className="submission-filters" onSubmit={applySubmissionFilters}>
             {form.storage_schema.fields.map((storageField) => {
@@ -872,7 +851,7 @@ function FormDetailPage({ token }) {
           <div className="submission-list">
             {submissions.map((submission) => (
               <article className="submission-card" key={submission.id}>
-                <div className="submission-heading"><strong>{submission.respondent_type === "hr" ? "HR response" : `Employer response${submission.employer_email ? ` · ${submission.employer_email}` : submission.employer_number ? ` · ${submission.employer_number}` : ""}${submission.employer_first_name ? ` · ${submission.employer_first_name} ${submission.employer_last_name}` : ""}`}</strong><small>{new Date(submission.submitted_at).toLocaleString()}</small></div>
+                <div className="submission-heading"><strong>{submission.respondent_type === "hr" ? "HR response" : `${submission.respondent_first_name || ""} ${submission.respondent_last_name || ""} · ${submission.respondent_email || "Recipient"}`}</strong><small>{new Date(submission.submitted_at).toLocaleString()}</small></div>
                 {Object.entries(submission.responses).map(([name, value]) => {
                   const field = form.fields.find((item) => item.name === name);
                   return <div className="submission-answer" key={name}><span>{field?.label || name}</span><strong>{Array.isArray(value) ? value.join(", ") : String(value)}</strong></div>;
@@ -880,7 +859,7 @@ function FormDetailPage({ token }) {
               </article>
             ))}
           </div>
-        ) : <div className="empty-state compact-empty"><strong>No responses yet</strong><p>HR and employer submissions will appear here.</p></div>}
+        ) : <div className="empty-state compact-empty"><strong>No responses yet</strong><p>HR and invited recipient submissions will appear here.</p></div>}
       </section>
     </div>
   );
@@ -889,49 +868,38 @@ function FormDetailPage({ token }) {
 function EmailFormInvitationPage() {
   const { token } = useParams();
   const [invitation, setInvitation] = useState(null);
-  const [codeSent, setCodeSent] = useState(false);
-  const [code, setCode] = useState("");
-  const [accessToken, setAccessToken] = useState("");
-  const [requiresProfile, setRequiresProfile] = useState(false);
-  const [firstName, setFirstName] = useState("");
-  const [lastName, setLastName] = useState("");
+  const [codeRequested, setCodeRequested] = useState(false);
+  const [verificationCode, setVerificationCode] = useState("");
+  const [sessionToken, setSessionToken] = useState("");
+  const [profileRequired, setProfileRequired] = useState(false);
+  const [profile, setProfile] = useState({ first_name: "", last_name: "" });
   const [form, setForm] = useState(null);
-  const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
 
   useEffect(() => {
     let active = true;
-    setInvitation(null);
-    setCodeSent(false);
-    setCode("");
-    setAccessToken("");
-    setRequiresProfile(false);
-    setFirstName("");
-    setLastName("");
-    setForm(null);
-    setSubmitted(false);
-    setError("");
-    setNotice("");
     apiRequest(`/api/public/form-invitations/${token}`)
       .then((result) => { if (active) setInvitation(result); })
       .catch((requestError) => { if (active) setError(requestError.message); });
     return () => { active = false; };
   }, [token]);
 
-  async function loadForm(sessionToken) {
-    const result = await apiRequest(`/api/public/form-invitations/${token}/form`, { token: sessionToken });
+  async function loadInvitedForm(accessToken) {
+    const result = await apiRequest(`/api/public/form-invitations/${token}/form`, { token: accessToken });
     setForm(result);
   }
 
-  async function requestCode() {
+  async function requestCode(event) {
+    event.preventDefault();
     setBusy(true);
     setError("");
-    setCodeSent(true);
     try {
-      const result = await apiRequest(`/api/public/form-invitations/${token}/request-code`, { method: "POST" });
-      setNotice(`A verification code was sent to ${result.recipient_hint}.`);
+      await apiRequest(`/api/public/form-invitations/${token}/request-code`, { method: "POST" });
+      setCodeRequested(true);
+      setNotice("A verification code was sent to the invited email address.");
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -946,11 +914,13 @@ function EmailFormInvitationPage() {
     try {
       const result = await apiRequest(`/api/public/form-invitations/${token}/verify`, {
         method: "POST",
-        body: JSON.stringify({ code }),
+        body: JSON.stringify({ code: verificationCode }),
       });
-      setAccessToken(result.access_token);
-      setRequiresProfile(result.requires_profile);
-      if (!result.requires_profile) await loadForm(result.access_token);
+      setSessionToken(result.session_token);
+      setProfileRequired(result.profile_required);
+      if (!result.profile_required) {
+        await loadInvitedForm(result.session_token);
+      }
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -958,19 +928,18 @@ function EmailFormInvitationPage() {
     }
   }
 
-  async function completeProfile(event) {
+  async function saveProfile(event) {
     event.preventDefault();
     setBusy(true);
     setError("");
     try {
-      const result = await apiRequest(`/api/public/form-invitations/${token}/profile`, {
-        token: accessToken,
-        method: "PUT",
-        body: JSON.stringify({ first_name: firstName, last_name: lastName }),
+      await apiRequest(`/api/public/form-invitations/${token}/profile`, {
+        token: sessionToken,
+        method: "POST",
+        body: JSON.stringify(profile),
       });
-      setAccessToken(result.access_token);
-      setRequiresProfile(false);
-      await loadForm(result.access_token);
+      setProfileRequired(false);
+      await loadInvitedForm(sessionToken);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -978,9 +947,9 @@ function EmailFormInvitationPage() {
     }
   }
 
-  async function submit(responses) {
+  async function submitResponse(responses) {
     await apiRequest(`/api/public/form-invitations/${token}/submissions`, {
-      token: accessToken,
+      token: sessionToken,
       method: "POST",
       body: JSON.stringify({ responses }),
     });
@@ -989,48 +958,54 @@ function EmailFormInvitationPage() {
 
   return (
     <main className="public-form-page">
-      <Brand />
-      <section className="generated-preview public-form-card">
+      <div className="brand"><span className="brand-mark" aria-hidden="true">F</span><span>formcraft</span></div>
+      <section className="upload-card public-form-card">
+        {!invitation ? !error && <p className="muted">Loading invitation…</p> : submitted ? (
+          <>
+            <span className="eyebrow">RESPONSE SAVED</span>
+            <h1>Thank you</h1>
+            <p className="muted">Your response has been submitted successfully.</p>
+          </>
+        ) : form ? (
+          <>
+            <span className="eyebrow">INVITED FORM</span>
+            <h1>{form.title}</h1>
+            <p className="muted">{form.description}</p>
+            <FormEntry fields={form.fields} onSubmit={submitResponse} submitLabel="Submit response" />
+          </>
+        ) : profileRequired ? (
+          <>
+            <span className="eyebrow">RECIPIENT DETAILS</span>
+            <h1>{invitation.form_title}</h1>
+            <p className="muted">Enter your name to continue to the form.</p>
+            <form className="preview-form" onSubmit={saveProfile}>
+              <div className="preview-field"><label htmlFor="respondent-first-name">First name</label><input id="respondent-first-name" value={profile.first_name} onChange={(event) => setProfile((current) => ({ ...current, first_name: event.target.value }))} required maxLength={100} /></div>
+              <div className="preview-field"><label htmlFor="respondent-last-name">Last name</label><input id="respondent-last-name" value={profile.last_name} onChange={(event) => setProfile((current) => ({ ...current, last_name: event.target.value }))} required maxLength={100} /></div>
+              <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Saving…" : "Continue"}</button>
+            </form>
+          </>
+        ) : codeRequested ? (
+          <>
+            <span className="eyebrow">EMAIL VERIFICATION</span>
+            <h1>{invitation.form_title}</h1>
+            <p className="muted">Enter the 8-digit code sent to {invitation.recipient_hint}. The invitation link alone does not grant access.</p>
+            <form className="preview-form" onSubmit={verifyCode}>
+              <div className="preview-field"><label htmlFor="invitation-code">Verification code</label><input id="invitation-code" inputMode="numeric" pattern="[0-9]{8}" maxLength={8} autoComplete="one-time-code" value={verificationCode} onChange={(event) => setVerificationCode(event.target.value)} required /></div>
+              <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Verifying…" : "Verify email"}</button>
+            </form>
+          </>
+        ) : (
+          <>
+            <span className="eyebrow">PRIVATE INVITATION</span>
+            <h1>{invitation.form_title}</h1>
+            <p className="muted">Request a one-time verification code sent to {invitation.recipient_hint} to access this form.</p>
+            <form className="preview-form" onSubmit={requestCode}>
+              <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Sending…" : "Send verification code"}</button>
+            </form>
+          </>
+        )}
         {error && <div className="message message-error" role="alert">{error}</div>}
-        {!invitation ? !error && <p className="muted">Loading invitation…</p> : submitted ? <>
-          <div className="empty-icon">✓</div>
-          <h1>Response submitted</h1>
-          <p className="muted">Your response has been saved. HR can now review it.</p>
-        </> : requiresProfile ? <>
-          <span className="eyebrow">FIRST-TIME RECIPIENT</span>
-          <h1>Confirm your name</h1>
-          <p className="muted">Add your first and last name to continue to the assigned form.</p>
-          <form className="auth-form" onSubmit={completeProfile}>
-            <label htmlFor="invited-first-name">First name</label>
-            <input id="invited-first-name" autoComplete="given-name" value={firstName} onChange={(event) => setFirstName(event.target.value)} required />
-            <label htmlFor="invited-last-name">Last name</label>
-            <input id="invited-last-name" autoComplete="family-name" value={lastName} onChange={(event) => setLastName(event.target.value)} required />
-            <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Saving…" : "Continue"} <span>→</span></button>
-          </form>
-        </> : form ? <>
-          <span className="eyebrow">VERIFIED EMPLOYER</span>
-          <h1>{form.form.title}</h1>
-          <p className="muted">{form.form.description}</p>
-          {form.status === "submitted"
-            ? <p className="message message-info">This form has already been submitted.</p>
-            : <FormEntry fields={form.form.fields} onSubmit={submit} submitLabel="Submit response" />}
-        </> : codeSent ? <>
-          <span className="eyebrow">VERIFY YOUR EMAIL</span>
-          <h1>{invitation.form_title}</h1>
-          <p className="muted">Enter the 8-digit code sent to {invitation.recipient_hint}. The link alone cannot open or submit this form.</p>
-          {notice && <div className="message message-info" role="status">{notice}</div>}
-          <form className="auth-form" onSubmit={verifyCode}>
-            <label htmlFor="invitation-code">Email verification code</label>
-            <input id="invitation-code" inputMode="numeric" pattern="[0-9]{8}" maxLength={8} autoComplete="one-time-code" value={code} onChange={(event) => setCode(event.target.value)} required />
-            <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Verifying…" : "Verify and continue"} <span>→</span></button>
-          </form>
-          <button className="text-button resend-code-button" type="button" disabled={busy} onClick={requestCode}>Send another code</button>
-        </> : <>
-          <span className="eyebrow">PRIVATE EMPLOYER INVITATION</span>
-          <h1>{invitation.form_title}</h1>
-          <p className="muted">This invitation is intended for {invitation.recipient_hint}. To continue, request a one-time code sent to that email address.</p>
-          <button className="button button-primary" type="button" disabled={busy} onClick={requestCode}>{busy ? "Sending code…" : "Email me a verification code"} <span>→</span></button>
-        </>}
+        {notice && <div className="message message-info" role="status">{notice}</div>}
       </section>
     </main>
   );
@@ -1047,8 +1022,6 @@ export default function App() {
   const email = user?.primaryEmailAddress?.emailAddress || "";
 
   useEffect(() => {
-    localStorage.removeItem("access-token");
-    localStorage.removeItem("account-email");
     if (isLoaded && !isSignedIn) sessionStorage.removeItem("active-generation-job-id");
   }, [isLoaded, isSignedIn]);
 
@@ -1058,13 +1031,13 @@ export default function App() {
 
   return (
     <Routes>
-      <Route path="/respond/:token" element={<EmailFormInvitationPage />} />
       <Route path="/" element={<Navigate to={isSignedIn ? "/dashboard" : "/sign-in"} replace />} />
       <Route path="/sign-in/*" element={isSignedIn ? <Navigate to="/dashboard" replace /> : <AuthPage mode="sign-in" />} />
       <Route path="/sign-up/*" element={isSignedIn ? <Navigate to="/dashboard" replace /> : <AuthPage mode="sign-up" />} />
       <Route path="/dashboard" element={isSignedIn ? <AppShell email={email}><Dashboard token={getApiToken} /></AppShell> : <Navigate to="/sign-in" replace />} />
       <Route path="/generate" element={isSignedIn ? <AppShell email={email}><GeneratePage token={getApiToken} /></AppShell> : <Navigate to="/sign-in" replace />} />
       <Route path="/forms/:formId" element={isSignedIn ? <AppShell email={email}><FormDetailPage token={getApiToken} /></AppShell> : <Navigate to="/sign-in" replace />} />
+      <Route path="/respond/:token" element={<EmailFormInvitationPage />} />
       <Route path="*" element={<Navigate to={isSignedIn ? "/dashboard" : "/sign-in"} replace />} />
     </Routes>
   );
