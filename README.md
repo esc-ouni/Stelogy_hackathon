@@ -32,6 +32,15 @@ After HR approves a form, they can invite recipients by email. The invitation li
 
 Approved forms receive a typed response table created from validated schema metadata returned by `storage-ai-service`. The API controls table creation and never executes model-generated SQL or code. HR can filter responses by exact choices, text, and numeric/date ranges. Typed filtering applies to forms approved after it was enabled; legacy responses are not migrated.
 
+## VPS deployment
+
+Point `lesspapermoreimpact.com` at the VPS and allow inbound TCP ports 80 and 443 for Caddy. Run Compose with a container runtime that can bind both ports. In the VPS checkout, populate `Extra/.env` with the production Clerk, AIHubMix, SMTP, and invitation secret settings. The production Compose override sets the Clerk authorized origin and the public URL used in invitation emails to `https://lesspapermoreimpact.com`.
+
+```sh
+make prod-up
+make prod-logs
+```
+
 ## Commands
 
 - `make check` builds the service images and runs backend syntax checks and unit tests.
