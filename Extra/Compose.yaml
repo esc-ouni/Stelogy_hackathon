@@ -2,20 +2,30 @@ services:
   frontend:
     build:
       context: ../Frontend
-    env_file:
-      - ../Frontend/.env
+      args:
+        VITE_CLERK_PUBLISHABLE_KEY: ${VITE_CLERK_PUBLISHABLE_KEY:-}
+        VITE_API_URL: ${VITE_API_URL:-}
     ports:
       - "127.0.0.1:${RH_FLOW_WEB_PORT:-8080}:80"
     depends_on:
       - backend
   backend:
     build: ../Backend
-    env_file:
-      - ../Backend/.env
     environment:
       DATABASE_URL: sqlite+aiosqlite:////data/rhflow.db
       AI_SERVICE_URL: http://ai-service:8001
       STORAGE_AI_SERVICE_URL: http://storage-ai-service:8002
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:-}
+      CLERK_ISSUER: ${CLERK_ISSUER:-}
+      CLERK_AUTHORIZED_PARTIES: ${CLERK_AUTHORIZED_PARTIES-http://localhost:8080,http://localhost:5173}
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL-http://localhost:8080}
+      INVITATION_CODE_SECRET: ${INVITATION_CODE_SECRET:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
+      SMTP_USE_TLS: ${SMTP_USE_TLS-true}
     ports:
       - "127.0.0.1:${RH_FLOW_API_PORT:-8000}:8000"
     volumes:
@@ -27,8 +37,10 @@ services:
         condition: service_healthy
   ai-service:
     build: ../AIService
-    env_file:
-      - ../AIService/.env
+    environment: &ai-environment
+      AIHUBMIX_API_KEY: ${AIHUBMIX_API_KEY:-}
+      AIHUBMIX_BASE_URL: ${AIHUBMIX_BASE_URL-https://aihubmix.com/v1}
+      AI_MODEL: ${AI_MODEL-deepseek-v4.1-flash-1017}
     healthcheck:
       test:
         - CMD
@@ -40,8 +52,9 @@ services:
       retries: 5
   storage-ai-service:
     build: ../StorageAIService
-    env_file:
-      - ../AIService/.env
+    environment:
+      <<: *ai-environment
+      SCHEMA_AI_MODEL: ${SCHEMA_AI_MODEL:-}
     healthcheck:
       test:
         - CMD

@@ -4,7 +4,11 @@ RH Flow is the STELOGY HR-track prototype for turning Word templates into online
 
 ## Local development
 
-Copy `Frontend/.env.example` to `Frontend/.env` and set `VITE_CLERK_PUBLISHABLE_KEY` to your Clerk publishable key. Vite reads this file locally and during the frontend image build; Compose also loads it for the frontend service. Copy `Backend/.env.example` to `Backend/.env` and configure the backend Clerk values, including `CLERK_SECRET_KEY` and `CLERK_ISSUER`. Copy `AIService/.env.example` to `AIService/.env` and add your `AIHUBMIX_API_KEY` there for document generation and typed response filtering. Clerk is the only user-authentication provider: the backend validates Clerk session tokens, and there is no application JWT secret or Redis dependency. The Clerk secret key stays on the backend; only the publishable key is passed to the frontend.
+Copy `Extra/.env.example` to `Extra/.env`. Set `VITE_CLERK_PUBLISHABLE_KEY` for the frontend, `CLERK_SECRET_KEY` and `CLERK_ISSUER` for the backend, and `AIHUBMIX_API_KEY` for both AI services. Compose passes each service its own settings from this file. Vite reads the same file for local development and receives only the public `VITE_*` settings during the container build.
+
+Run `bash Extra/Encrypt.bash` to encrypt the unified file to `Extra/.env.enc`, and `bash Extra/Decrypt.bash` to restore it. Both scripts accept `ENV_PASSPHRASE` or prompt interactively.
+
+For local tools that expect `Backend/.env`, create a symlink with `ln -s ../Extra/.env Backend/.env` from the repository root. To run the backend directly, run `uvicorn app.main:app --env-file .env` from `Backend/` with the backend dependencies installed.
 
 Start the stack with:
 
@@ -15,14 +19,14 @@ make up
 Open [RH Flow](http://localhost:8080) or [API docs](http://localhost:8000/docs). The Compose file is `Extra/Compose.yaml`; to run it directly, use:
 
 ```sh
-podman-compose -f Extra/Compose.yaml up -d --build
+podman-compose --env-file Extra/.env -f Extra/Compose.yaml up -d --build
 ```
 
 The backend verifies Clerk session tokens for HR users and stores forms, submissions, invitations, and DOCX generation jobs in a persistent SQLite database. Uploaded DOCX bytes are stored with each queued job, so the single in-process worker can resume queued or interrupted jobs after a restart without RabbitMQ. The AI generation and typed-storage schema services use the configured AIHubMix key. Recipients use per-invitation email verification codes and do not need a Clerk account.
 
-On the form builder, choose an available AIHubMix model, upload a DOCX, and select **Generate draft**. `AI_MODEL` in `AIService/.env` is preselected when it appears in the available model list, and the selected model is saved with each durable SQLite job. Generation streams progress and French form text to the page over WebSocket; completed drafts and job status are stored in SQLite and can be reviewed from the dashboard. Merged DOCX table cells are normalized to avoid duplicate prompt entries while distinct fields with the same label remain distinct. If generation fails, expand **Provider stream diagnostics**; private model reasoning is not exposed. `SCHEMA_AI_MODEL` optionally selects a separate model for typed storage planning, defaulting to `AI_MODEL`.
+On the form builder, choose an available AIHubMix model, upload a DOCX, and select **Generate draft**. `AI_MODEL` in `Extra/.env` is preselected when it appears in the available model list, and the selected model is saved with each durable SQLite job. Generation streams progress and French form text to the page over WebSocket; completed drafts and job status are stored in SQLite and can be reviewed from the dashboard. Merged DOCX table cells are normalized to avoid duplicate prompt entries while distinct fields with the same label remain distinct. If generation fails, expand **Provider stream diagnostics**; private model reasoning is not exposed. `SCHEMA_AI_MODEL` optionally selects a separate model for typed storage planning, defaulting to `AI_MODEL`.
 
-Compose stores the SQLite file in its persistent `sqlite-data` volume. To send invitations, configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, and `INVITATION_CODE_SECRET` in `Backend/.env`. Use a random `INVITATION_CODE_SECRET` of at least 32 characters and set `PUBLIC_APP_URL` to the address recipients can open. The API reports configuration and mail-delivery errors instead of creating unusable invitations. Clerk authorized parties include the Compose frontend at port 8080 and Vite's port 5173 for local frontend development.
+Compose stores the SQLite file in its persistent `sqlite-data` volume. To send invitations, configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, and `INVITATION_CODE_SECRET` in `Extra/.env`. Use a random `INVITATION_CODE_SECRET` of at least 32 characters and set `PUBLIC_APP_URL` to the address recipients can open. The API reports configuration and mail-delivery errors instead of creating unusable invitations. Clerk authorized parties include the Compose frontend at port 8080 and Vite's port 5173 for local frontend development.
 
 After HR approves a form, they can invite recipients by email. The invitation link is not sufficient to access the form: recipients request an 8-digit code sent to that email, verify it, and enter their name on first use. Each recipient email identity can be reused across forms. HR can track invitations and review both HR and recipient responses.
 

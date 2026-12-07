@@ -1,6 +1,6 @@
-# Ignore plaintext environment files, including Backend/.env.
+# Ignore plaintext environment files.
 .env
-/Backend/.env-tmp.*
+/Extra/.env-tmp.*
 __pycache__/
 .venv/
 node_modules/
