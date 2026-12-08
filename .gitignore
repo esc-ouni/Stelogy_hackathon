@@ -2,7 +2,6 @@
 .env
 /Extra/.env-tmp.*
 /Extra/production/.env
-/Extra/production/.env.enc
 /Extra/production/.env-tmp.*
 __pycache__/
 .venv/
