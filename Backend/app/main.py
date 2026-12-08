@@ -51,8 +51,8 @@ from app.models import (
 from app.schemas import (
     EmailInvitationCreate,
     EmailInvitationRead,
-    FormContent,
     FormGenerationJobRead,
+    GeneratedForms,
     InvitationCodeVerify,
     InvitationSessionRead,
     PublicFormRead,
@@ -131,6 +131,8 @@ def migrate_sqlite_schema(connection: Connection) -> None:
             connection.execute(
                 text("ALTER TABLE form_generation_jobs ADD COLUMN document_data BLOB")
             )
+        if "form_ids" not in columns:
+            connection.execute(text("ALTER TABLE form_generation_jobs ADD COLUMN form_ids JSON"))
 
     if "form_submissions" in inspector.get_table_names():
         columns = {
@@ -214,7 +216,7 @@ class ConnectionManager:
         for websocket in list(self.connections.get(user_id, set())):
             try:
                 await websocket.send_json(payload)
-            except (WebSocketDisconnect, RuntimeError):
+            except (WebSocketDisconnect, RuntimeError, OSError):
                 logger.debug("Removing a disconnected form-generation WebSocket.")
                 self.disconnect(user_id, websocket)
 
@@ -236,7 +238,16 @@ def as_form_read(form: Form) -> FormRead:
 
 
 def as_generation_job_read(job: FormGenerationJob) -> FormGenerationJobRead:
-    return FormGenerationJobRead.model_validate(job, from_attributes=True)
+    return FormGenerationJobRead(
+        id=job.id,
+        source_filename=job.source_filename,
+        status=job.status,
+        form_id=job.form_id,
+        form_ids=job.form_ids or ([job.form_id] if job.form_id else []),
+        error=job.error,
+        created_at=job.created_at,
+        updated_at=job.updated_at,
+    )
 
 
 async def get_owned_form(form_id: str, user: HRUser, db: AsyncSession) -> Form:
@@ -387,6 +398,9 @@ async def handle_generation_stream_event(
     event_type: str,
     payload: dict[str, object],
 ) -> bool:
+    if event_type not in {"result", "error", "progress", "diagnostic"}:
+        return False
+
     async with SessionLocal() as db:
         job = await db.get(FormGenerationJob, job_id)
         if job is None:
@@ -395,27 +409,36 @@ async def handle_generation_stream_event(
             return True
 
         if event_type == "result":
-            generated = FormContent.model_validate(payload)
-            form = Form(
-                owner_id=job.owner_id,
-                title=generated.title,
-                description=generated.description,
-                form_fields=[field.model_dump() for field in generated.fields],
-                status="pending_review",
-            )
-            db.add(form)
+            # Accept a single-form result from an AI service running the previous version.
+            batch = {"forms": [payload]} if "forms" not in payload else payload
+            try:
+                generated_forms = GeneratedForms.model_validate(batch).forms
+            except ValidationError as exc:
+                raise RuntimeError("The AI service returned invalid form drafts.") from exc
+            forms = [
+                Form(
+                    owner_id=job.owner_id,
+                    title=generated.title,
+                    description=generated.description,
+                    form_fields=[field.model_dump() for field in generated.fields],
+                    status="pending_review",
+                )
+                for generated in generated_forms
+            ]
+            db.add_all(forms)
             await db.flush()
             job.status = "completed"
-            job.form_id = form.id
+            job.form_id = forms[0].id
+            job.form_ids = [form.id for form in forms]
             job.error = None
             job.document_data = None
             await db.commit()
-            await db.refresh(form)
             await db.refresh(job)
             notification = {
                 "type": "job_update",
                 "job": as_generation_job_read(job).model_dump(mode="json"),
-                "form": as_form_read(form).model_dump(mode="json"),
+                "form": as_form_read(forms[0]).model_dump(mode="json"),
+                "forms": [{"id": form.id, "title": form.title} for form in forms],
             }
             await websocket_manager.notify(job.owner_id, notification)
             return True
@@ -436,12 +459,10 @@ async def handle_generation_stream_event(
             return True
 
         notification: dict[str, object] = {"type": event_type, "job_id": job.id}
-        if "message" in payload:
+        if event_type == "diagnostic":
+            notification["data"] = payload
+        elif "message" in payload:
             notification["message"] = payload["message"]
-        if "text" in payload:
-            notification["text"] = payload["text"]
-        if "data" in payload:
-            notification["data"] = payload["data"]
         await websocket_manager.notify(job.owner_id, notification)
         return False
 

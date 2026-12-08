@@ -50,6 +50,7 @@ class FormGenerationJob(Base):
     form_id: Mapped[str | None] = mapped_column(
         ForeignKey("forms.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    form_ids: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     updated_at: Mapped[datetime] = mapped_column(

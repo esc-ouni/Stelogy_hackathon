@@ -37,6 +37,10 @@ class FormContent(BaseModel):
         return self
 
 
+class GeneratedForms(BaseModel):
+    forms: list[FormContent] = Field(min_length=1)
+
+
 class StorageFieldSchema(BaseModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9_]*$", max_length=64)
     storage_type: StorageType
@@ -82,6 +86,7 @@ class FormGenerationJobRead(BaseModel):
     source_filename: str
     status: Literal["queued", "processing", "completed", "failed"]
     form_id: str | None
+    form_ids: list[str] = Field(default_factory=list)
     error: str | None
     created_at: datetime
     updated_at: datetime
