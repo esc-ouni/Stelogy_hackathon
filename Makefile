@@ -6,11 +6,12 @@ DC = $(COMPOSE) --env-file Extra/.env -p $(COMPOSE_PROJECT_NAME) -f Extra/Compos
 PROD_COMPOSE_PROJECT_NAME ?= $(COMPOSE_PROJECT_NAME)-prod
 PROD_STACK = env -u VITE_CLERK_PUBLISHABLE_KEY -u NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY -u CLERK_SECRET_KEY -u CLERK_ISSUER $(COMPOSE) -p $(PROD_COMPOSE_PROJECT_NAME) -f Extra/Compose.yaml -f Extra/Compose.prod.yaml
 PROD_DC = $(PROD_STACK) --env-file Extra/production/.env
+SHOWCASE_DC = env -u VITE_CLERK_PUBLISHABLE_KEY -u CLERK_SECRET_KEY -u CLERK_ISSUER $(COMPOSE) --env-file Extra/showcase/.env -p rhflow-showcase -f Extra/Compose.yaml -f Extra/Compose.showcase.yaml
 RH_FLOW_WEB_PORT ?= 8080
 
 .DEFAULT_GOAL := up
 
-.PHONY: prod-up prod-logs prod-stop prod-down prod-clean demo-accounts
+.PHONY: prod-up prod-logs prod-stop prod-down prod-clean demo-accounts showcase-up showcase-accounts showcase-stop
 
 .PHONY: help up stop down restart re recreate build rebuild logs logs-be logs-fe 	status monitor shell-be shell-fe check clean
 
@@ -20,6 +21,9 @@ help:
 		'RH Flow — available targets' \
 		'  make / make up    Build and start RH Flow and AI services' \
 		'  make demo-accounts  Create or display local test logins for the platform roles' \
+		'  make showcase-up   Start an isolated development stack for your VPS' \
+		'  make showcase-accounts  Create or display the VPS showcase logins' \
+		'  make showcase-stop Stop the VPS showcase and preserve its test data' \
 		'  make prod-up      Build and start RH Flow with Caddy HTTPS' \
 		'  make prod-logs    Show production logs (optionally set SERVICE=backend)' \
 		'  make prod-stop    Stop production containers (optionally set SERVICE=caddy)' \
@@ -63,6 +67,17 @@ prod-down:
 
 prod-clean:
 	$(PROD_STACK) down --rmi local
+
+showcase-up:
+	$(SHOWCASE_DC) build
+	$(SHOWCASE_DC) run --rm --no-deps -T backend python -c 'from app.roles import demo_enabled; raise SystemExit(0 if demo_enabled() else "Set a Clerk Development sk_test_ secret key in Extra/showcase/.env.")'
+	$(SHOWCASE_DC) up -d
+
+showcase-accounts:
+	@$(SHOWCASE_DC) exec -T backend python -m app.demo
+
+showcase-stop:
+	$(SHOWCASE_DC) stop
 
 stop:
 	$(DC) stop

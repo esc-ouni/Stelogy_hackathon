@@ -71,6 +71,25 @@ make prod-logs
 
 Use `make prod-stop` to stop the stack, or `make prod-stop SERVICE=caddy` to stop only Caddy. Use `make prod-down` to remove containers and networks, or `make prod-clean` to also remove locally built images. These commands preserve the SQLite and Caddy volumes and work without the production environment file. For a legacy container named `stelogy_hackathon-caddy-1`, use `make prod-down PROD_COMPOSE_PROJECT_NAME=stelogy_hackathon` to remove that Compose stack.
 
+### Serve the development showcase on a VPS
+
+From the RH Flow checkout on the VPS:
+
+```sh
+umask 077
+cp -n Extra/showcase/.env.example Extra/showcase/.env
+${EDITOR:-vi} Extra/showcase/.env
+```
+
+Set the three Clerk Development values from your local development configuration. Set `SHOWCASE_ORIGIN` to the exact address you will open in the browser, including the port and without a trailing slash. With the example settings, the address is `http://YOUR_VPS_IP:8180`. Limit TCP 8180 to the presenters’ IP addresses in your VPS provider’s firewall and use synthetic documents and accounts. For a public audience, use an HTTPS endpoint in front of the showcase and set `SHOWCASE_ORIGIN` to that HTTPS address.
+
+```sh
+make showcase-up
+make showcase-accounts
+```
+
+The showcase has its own Compose project and SQLite volume. The frontend serves the app and API on one origin. Sign in with the generated Development accounts and use Clerk’s test code `424242` if prompted. RH Flow form and signature emails go to the showcase’s Mailpit. To open its inbox from your computer, forward the port from the VPS with `ssh -N -L 8125:127.0.0.1:8125 user@YOUR_VPS_IP`, then visit `http://localhost:8125`. Use `make showcase-stop` when the showcase is over.
+
 ## Commands
 
 - `make check` builds the service images and runs backend syntax checks and unit tests.
