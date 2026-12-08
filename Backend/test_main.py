@@ -76,7 +76,22 @@ class BackendTests(unittest.TestCase):
                     await connection.exec_driver_sql(
                         "CREATE TABLE form_submissions (id TEXT PRIMARY KEY)"
                     )
+                    await connection.exec_driver_sql("CREATE TABLE template_workflows (form_id TEXT PRIMARY KEY)")
+                    await connection.exec_driver_sql("CREATE TABLE signature_steps (dossier_id TEXT, decision TEXT)")
+                    await connection.exec_driver_sql("INSERT INTO signature_steps VALUES ('previous', 'sign')")
+                    await connection.exec_driver_sql("CREATE TABLE dossiers (id TEXT PRIMARY KEY)")
+                    await connection.exec_driver_sql("INSERT INTO dossiers VALUES ('previous')")
                     await connection.run_sync(migrate_sqlite_schema)
+                    reviewed = (await connection.exec_driver_sql(
+                        "SELECT validator_name, validator_role FROM template_workflows"
+                    )).keys()
+                    self.assertEqual(list(reviewed), ["validator_name", "validator_role"])
+                    previous = (await connection.exec_driver_sql(
+                        "SELECT decision, decision_digest FROM signature_steps WHERE dossier_id = 'previous'"
+                    )).one()
+                    self.assertEqual(tuple(previous), ("sign", None))
+                    language = await connection.exec_driver_sql("SELECT language FROM dossiers WHERE id = 'previous'")
+                    self.assertEqual(language.scalar_one(), "en")
                     form_columns = await connection.run_sync(
                         lambda sync_connection: {
                             column["name"]
@@ -121,6 +136,96 @@ class BackendTests(unittest.TestCase):
 
 
 class JobTests(unittest.IsolatedAsyncioTestCase):
+    async def test_uploaded_job_wakes_idle_worker(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import AsyncMock, patch
+
+        import httpx
+        from sqlalchemy.ext.asyncio import async_sessionmaker
+
+        from app.database import get_db
+        from app.models import FormGenerationJob, HRUser
+        from app.security import get_current_user
+
+        started = asyncio.Event()
+
+        async def analyze(job_id, filename, document, model):
+            self.assertEqual(document, source)
+            started.set()
+
+        async def get_test_db():
+            async with sessions() as db:
+                yield db
+
+        user = HRUser(id="owner", email="owner@example.com")
+        source = create_minimal_docx()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "queue.sqlite"
+            engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+            sessions = async_sessionmaker(engine, expire_on_commit=False)
+            with (
+                patch("app.main.engine", engine),
+                patch("app.main.SessionLocal", sessions),
+                patch("app.main.process_generation_job", analyze),
+                patch.dict(app.dependency_overrides, {get_db: get_test_db, get_current_user: lambda: user}),
+                patch.dict("os.environ", {"TEMPLATE_ADMIN_EMAILS": user.email}),
+            ):
+                async with app.router.lifespan_context(app):
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                        accepted = await client.post("/api/forms/generate", files={"file": ("request.docx", source)})
+                        self.assertEqual(accepted.status_code, 202, accepted.text)
+                        await asyncio.wait_for(started.wait(), timeout=2)
+                        job_path = f"/api/form-generation-jobs/{accepted.json()['id']}"
+                        job = (await client.get(job_path)).json()
+                        self.assertEqual(job["status"], "processing")
+                        self.assertEqual((await client.get("/api/form-generation-jobs")).json(), [job])
+                        with patch("app.workflows.document_request", new=AsyncMock(
+                            return_value=httpx.Response(200, json={"text": "Source preview text"})
+                        )) as extract:
+                            manual = await client.post("/api/forms/generate", data={"analyze": "false"},
+                                                       files={"file": ("request.docx", source)})
+                            self.assertEqual(manual.status_code, 202, manual.text)
+                            result = manual.json()
+                            self.assertEqual(result["status"], "completed")
+                            jobs = "/api/form-generation-jobs"
+                            latest = await client.get(jobs, params={"limit": 1})
+                            self.assertEqual([item["id"] for item in latest.json()], [result["id"]])
+                            older = await client.get(jobs, params={"limit": 1, "before": result["id"]})
+                            self.assertEqual(older.json(), [job])
+                            statuses = await client.get(jobs, params=[("job_id", job["id"]), ("job_id", "missing")])
+                            self.assertEqual(statuses.json(), [job])
+                            extract.assert_not_awaited()
+                            template = f"/api/templates/{result['form_ids'][0]}"
+                            self.assertEqual((await client.get(template)).json()["fields"], [])
+                            opened = await client.get(f"{template}/source-text")
+                            self.assertEqual(opened.json(), {"text": "Source preview text"})
+                            self.assertEqual(opened.headers["cache-control"], "no-store")
+                            extract.assert_awaited_once_with("/api/documents/extract", "request.docx", source, timeout=20)
+                            with patch.dict("os.environ", {"TEMPLATE_ADMIN_EMAILS": ""}):
+                                unauthorized = await client.get(f"{template}/source-text")
+                                self.assertEqual(unauthorized.status_code, 404)
+                                self.assertEqual(extract.await_count, 1)
+
+                        with patch("app.main.generation_models", new=AsyncMock(return_value=httpx.Response(
+                            200, request=httpx.Request("GET", "http://ai-service:8001/api/models"),
+                            json={"default_model": "default-model", "models": ["alternate-model"]},
+                        ))):
+                            models = await client.get("/api/form-generation-models")
+                            self.assertEqual(models.json()["models"], ["alternate-model"])
+                            with patch.dict("os.environ", {"TEMPLATE_ADMIN_EMAILS": ""}):
+                                self.assertEqual((await client.get("/api/form-generation-models")).status_code, 403)
+                        async with sessions() as db:
+                            original = await db.get(FormGenerationJob, accepted.json()["id"])
+                            original.status = "failed"
+                            original.error = "Analysis timed out"
+                            await db.commit()
+                        retry = await client.post(f"{job_path}/retry", data={"model": "alternate-model"})
+                        self.assertEqual(retry.status_code, 202, retry.text)
+                        self.assertEqual(retry.json()["model_id"], "alternate-model")
+                        self.assertNotEqual(retry.json()["id"], original.id)
+                        self.assertEqual((await client.get(job_path)).json()["status"], "failed")
+
     async def test_import_retains_source_on_success_and_failure(self):
         from unittest.mock import AsyncMock, patch
         import httpx

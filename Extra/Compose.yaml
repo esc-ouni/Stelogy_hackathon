@@ -12,6 +12,7 @@ services:
     environment:
       DATABASE_URL: sqlite+aiosqlite:////data/rhflow.db
       AI_SERVICE_URL: http://ai-service:8001
+      AI_ANALYSIS_TIMEOUT_SECONDS: ${AI_ANALYSIS_TIMEOUT_SECONDS:-120}
       CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:-}
       CLERK_ISSUER: ${CLERK_ISSUER:-}
       CLERK_AUTHORIZED_PARTIES: ${CLERK_AUTHORIZED_PARTIES-http://localhost:8080,http://localhost:5173}
@@ -35,7 +36,8 @@ services:
     environment:
       AIHUBMIX_API_KEY: ${AIHUBMIX_API_KEY:-}
       AIHUBMIX_BASE_URL: ${AIHUBMIX_BASE_URL-https://aihubmix.com/v1}
-      AI_MODEL: ${AI_MODEL-qwen3.7-flash}
+      AI_MODEL: ${AI_MODEL-qwen3.8-flash}
+      AI_ANALYSIS_TIMEOUT_SECONDS: ${AI_ANALYSIS_TIMEOUT_SECONDS:-120}
     healthcheck:
       test:
         - CMD

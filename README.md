@@ -24,11 +24,17 @@ podman-compose --env-file Extra/.env -f Extra/Compose.yaml -f Extra/Compose.dev.
 
 The backend authenticates staff through Clerk and saves templates, versioned dossiers, attachments and decisions in SQLite. Configure the staff grants below before signing in. The platform starts without sample accounts or templates.
 
+RH Flow displays the domain you opened in the browser. Choose **Your account** to see your workspace email, assigned roles, and what each role can do. From an invitation, the requester or signer sees their assigned identity after verifying their email code.
+
+Use the language selector to switch between **English** and **Français**. The browser remembers the choice, and a French email invitation opens in French for a new visitor. The language selected when a form is submitted is used for its workflow emails. Verification codes and PDF exports use the language selected when requested. Template text and entered answers are kept in their original language.
+
 For manual role testing, run `make demo-accounts` after `make up`. It creates four Clerk Development logins (template administrator, requester, validator and HR manager) and prints their emails and passwords. The same command shows the same credentials after a restart. Sign in at `/sign-in` and use `424242` if Clerk asks for an email code for a `+clerk_test` address. The fifth role, signer, uses a personal invitation. Assign the printed signer address to a template and open its message in Mailpit after the validator approves a dossier. Templates and dossiers are created through the normal workflow.
 
-Import a blank DOCX on **Import Word**. The AI service sends extracted text to the configured AIHubMix provider (`AI_MODEL` defaults to `qwen3.7-flash`). Review each draft and the original source before publication. If analysis fails, the importer can complete a draft manually. Review the provider, hosting and retention policy before using real HR documents.
+Import a blank DOCX on **Import Word**. In AI mode, confirm that it contains no completed HR responses. Template administrators can select a compatible model available to the configured AIHubMix account or use the deployment default in `AI_MODEL`, which is `qwen3.8-flash` in a new setup. The AI service sends extracted text to the provider. Choose **Create a manual draft** for an import that stays inside RH Flow. The editor offers a local source preview and keeps the original Word file available to authorized editors. If analysis times out or returns an unusable section, RH Flow proposes fields directly from recognizable Word table entries. Incomplete imports can be retried with another model while keeping their earlier drafts.
 
-Use Mailpit for local SMTP. Set `PUBLIC_APP_URL` to the URL users can open. Dossier notifications and signature invitations are sent through SMTP.
+AI analysis has a two-minute model budget by default. You can change it with `AI_ANALYSIS_TIMEOUT_SECONDS`. Completed sections are available for review if the budget expires, with local Word drafts for the remaining sections. You can leave **Import Word** during analysis and return to check progress. Use **Load more** to see older templates, dossiers, and imports.
+
+The development stack uses [Mailpit](http://localhost:8025) for SMTP by default. Set `PUBLIC_APP_URL` to the URL recipients can open. For an external SMTP relay, configure its host, port, sender and credentials. Enable `SMTP_USE_TLS` for STARTTLS, or use port 465 with TLS for an implicit TLS connection.
 
 ## VPS deployment
 
@@ -61,7 +67,7 @@ make prod-up
 make prod-logs
 ```
 
-`make prod-up` rebuilds the frontend with the production publishable key and checks the backend runtime configuration before starting the stack. Open `https://lesspapermoreimpact.com` and sign in as the provisioned HR user. Submit a test dossier, approve it with the assigned validator, and open the first signature link in a private window.
+`make prod-up` rebuilds the frontend with the production publishable key and checks the backend runtime configuration before starting the stack. Open `https://lesspapermoreimpact.com` and sign in as the provisioned HR user. Email a test form invitation, verify the recipient's email code, submit the form, and approve it with the assigned validator. Open the first signature link in a private window and request its email code.
 
 Use `make prod-stop` to stop the stack, or `make prod-stop SERVICE=caddy` to stop only Caddy. Use `make prod-down` to remove containers and networks, or `make prod-clean` to also remove locally built images. These commands preserve the SQLite and Caddy volumes and work without the production environment file. For a legacy container named `stelogy_hackathon-caddy-1`, use `make prod-down PROD_COMPOSE_PROJECT_NAME=stelogy_hackathon` to remove that Compose stack.
 
@@ -89,6 +95,14 @@ All users with a verified Clerk account can start a request from a published tem
 
 Role grants can overlap. In production, keep Clerk invite-only for staff and requesters. Apply role configuration by recreating the backend with the updated environment. Add existing template owners to the appropriate list before rollout to preserve their staff access.
 
-Use **Templates** to open a generated draft, confirm each field's requiredness, assign a validator, and enter the names, email addresses, and order of signers. Signers can be requesters and do not need a Clerk account. A signer receives a personal link only when their step becomes active. Signature links expire after seven days. The assigned validator or an authorized HR manager can resend a notification, which replaces an active signature link. HR managers can cancel a pending dossier.
+Use **Templates** to open a rendered form. Select a field to edit it, then use **Test form** to try its actual inputs, conditions, and presets. Compare the draft with the extracted source and the original Word file. Confirm requiredness and single or multiple choice for each applicable field. Assign the validator before configuring the ordered signature steps, and verify each recipient's email. The role dropdowns include platform roles and support custom workflow titles.
 
-Saving changes to a published template creates a revision draft. Publishing it makes it available for new requests. Existing dossiers retain their original version and recipients. Requesters can add up to five PDFs of 5 MB each when the template allows attachments. After approval, the dossier and attachment fingerprints are frozen. The final PDF is available to authorized dossier viewers after the last signature.
+On a published template you manage, choose **Send form by email** and enter the recipient's address. The recipient opens the invitation, chooses **Send email code**, and enters the six-digit code from the separate email. They can then fill in that draft, save it, and submit it for validation. Sending again to the same recipient for the same open draft issues a replacement link. Signature invitations use the same email-code flow. Codes expire in 10 minutes and the verified browser session lasts up to one hour. Form recipients and signers can use their personal links without a Clerk account. Validators and other staff use Clerk to sign in to the workspace.
+
+Saving changes to a published template creates a revision draft. Publishing it makes it available for new requests. Existing dossiers retain their original version and recipients. Requesters can add up to five PDFs of 5 MB each when the template allows attachments.
+
+The dossier tracks email delivery and the active signature link. Links expire after seven days. The assigned validator or an authorized HR manager can resend after the one-minute cooldown. A new signature link revokes the previous link for that step. HR managers can cancel a pending dossier, which revokes its active link.
+
+After approval, the app freezes the responses, attachment manifest, reviewer, and signer list. The authorized dossier view shows the document fingerprint and recorded decisions. Once the last signer has signed, choose **Download signed PDF** in **Final document**. The PDF includes the approved answers, reviewer, attachment filenames, and each signature with its UTC timestamp. Attachments remain available separately. The backend logs successful access to sources, dossiers, attachments and PDF exports with internal identifiers. New signature decisions carry a checksum checked against the frozen dossier on reads and exports.
+
+Confirm retention and disposal periods, hosting and backup protection, AI and email processing arrangements, and acceptance of forwarded-link risk with the workflow owner before using real HR records. The brief also leaves the relationship between RH9 and RH10, any conditional approval steps, and correction or resubmission after refusal for the workflow owner to decide.

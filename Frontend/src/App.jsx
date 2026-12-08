@@ -1,146 +1,133 @@
+import { LanguagePicker, useLanguage } from "./i18n.jsx";
 import { SignIn, SignUp, UserButton, useAuth, useUser } from "@clerk/react";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { lazy, Suspense, useCallback } from "react";
 import {
-  Link,
+  NavLink,
   Navigate,
   Route,
   Routes,
 } from "react-router-dom";
 
-import { ImportPage } from "./ImportPage.jsx";
 import { ThemeToggle } from "./theme.jsx";
+import Brand from "./Brand.jsx";
+import { roleLabels } from "./roles.js";
+import { useRecord } from "./useRecord.js";
 
-import { apiRequest } from "./api.js";
-import { DossierPage, DossiersPage, TemplateEditor, TemplatesPage } from "./WorkflowPages.jsx";
-
-function Brand({ compact = false }) {
-  return (
-    <Link className={`brand${compact ? " brand-compact" : ""}`} to="/">
-      <span className="brand-mark" aria-hidden="true">F</span>
-      {!compact && <span>formcraft</span>}
-    </Link>
-  );
-}
+const TemplatesPage = lazy(() => import("./TemplatesPage.jsx"));
+const DossiersPage = lazy(() => import("./DossiersPage.jsx"));
+const ImportPage = lazy(() => import("./ImportPage.jsx"));
+const DossierPage = lazy(() => import("./DossierPage.jsx"));
+const TemplateEditor = lazy(() => import("./TemplateEditor.jsx"));
+const AccountPage = lazy(() => import("./AccountPage.jsx"));
 
 function AuthPage({ mode, returnTo }) {
+  const { t } = useLanguage();
   const isSignIn = mode === "sign-in";
   return (
     <main className="auth-page">
       <section className="auth-panel">
-        <div className="auth-toolbar"><Brand /><ThemeToggle /></div>
+        <div className="auth-toolbar"><Brand /><div className="appearance-controls"><LanguagePicker /><ThemeToggle /></div></div>
         <div className="auth-content">
-          <span className="eyebrow">HR WORKSPACE</span>
-          <h1>{isSignIn ? "Make paperwork work for you." : "Create your HR account."}</h1>
-          <p className="muted">Manage form reviews and record HR responses.</p>
+          <span className="eyebrow">{t("HR WORKSPACE")}</span>
+          <h1>{t(isSignIn ? "Make paperwork work for you." : "Create your HR account.")}</h1>
+          <p className="muted">{t("Manage form reviews and record HR responses.")}</p>
           <div className="clerk-auth">
             {isSignIn
               ? <SignIn routing={returnTo ? "hash" : "path"} path={returnTo ? undefined : "/sign-in"} signUpUrl="/sign-up" fallbackRedirectUrl={returnTo || "/"} signUpFallbackRedirectUrl={returnTo || "/"} />
               : <SignUp routing="path" path="/sign-up" signInUrl="/sign-in" fallbackRedirectUrl="/" />}
           </div>
         </div>
-        <span className="auth-copyright">© 2026 Formcraft</span>
+        <span className="auth-copyright">© 2026 RH Flow</span>
       </section>
       <aside className="auth-art">
         <div className="art-glow" />
         <div className="art-copy">
-          <span className="art-pill"><span className="status-dot" /> DOCUMENTS, REIMAGINED</span>
-          <h2>From static pages<br />to <em>smart experiences.</em></h2>
-          <p>Review every generated form before using it.</p>
+          <h2>{t("From static pages")}<br /><em>{t("to smart experiences.")}</em></h2>
+          <p>{t("Review every generated form before using it.")}</p>
           <div className="paper-preview" aria-hidden="true">
-            <div className="paper-header"><span className="paper-icon">F</span><span className="paper-lines"><i /><i /></span><span className="paper-dots">•••</span></div>
+            <div className="paper-header"><span className="paper-icon">RH</span><span className="paper-lines"><i /><i /></span><span className="paper-dots">•••</span></div>
             <div className="paper-title" />
             <div className="paper-row"><span /><i /></div>
             <div className="paper-row"><span /><i /></div>
             <div className="paper-row paper-row-short"><span /><i /></div>
             <div className="paper-submit" />
           </div>
-          <div className="art-caption"><span className="sparkle">✳</span> A better way to collect information</div>
         </div>
-        <span className="art-index">01 — 03</span>
       </aside>
     </main>
   );
 }
 
-function AppShell({ children, email, roles }) {
+function AppShell({ children, profile, name }) {
+  const { t } = useLanguage();
+  const { email, roles } = profile;
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <Brand />
-        <div className="workspace-switcher">
-          <span className="workspace-avatar">{(email?.[0] || "H").toUpperCase()}</span>
-          <span className="workspace-name"><strong>Workspace roles</strong><small>{roles.map((role) => ({
-            requester: "Requester", template_admin: "Template admin", hr_manager: "HR manager", validator: "Validator",
-          })[role]).join(", ")}</small></span>
-        </div>
-        <span className="nav-heading">WORKSPACE</span>
-        <nav className="side-nav" aria-label="Main navigation">
-          <Link className="nav-link" to="/templates"><span className="nav-icon">▦</span> Templates</Link>
-          <Link className="nav-link" to="/dossiers"><span className="nav-icon">☷</span> Dossiers</Link>
-          {roles.includes("template_admin") && <Link className="nav-link" to="/generate"><span className="nav-icon">＋</span> Import Word</Link>}
+        <Brand home />
+        <span className="nav-heading">{t("WORKSPACE")}</span>
+        <nav className="side-nav" aria-label={t("Main navigation")}>
+          <NavLink className="nav-link" to="/templates" aria-label={t("Templates")} title={t("Templates")}><span className="nav-icon" aria-hidden="true">▦</span> {t("Templates")}</NavLink>
+          <NavLink className="nav-link" to="/dossiers" aria-label={t("Dossiers")} title={t("Dossiers")}><span className="nav-icon" aria-hidden="true">☷</span> {t("Dossiers")}</NavLink>
+          {roles.includes("template_admin") && <NavLink className="nav-link" to="/generate" aria-label={t("Import Word")} title={t("Import Word")}><span className="nav-icon" aria-hidden="true">＋</span> {t("Import Word")}</NavLink>}
+          <NavLink className="nav-link" to="/account" aria-label={t("Your account")} title={t("Your account")}><span className="nav-icon" aria-hidden="true">◎</span> {t("Your account")}</NavLink>
         </nav>
         <div className="sidebar-bottom">
-          <div className="profile-button">
-            <UserButton />
-            <span className="profile-copy"><strong>{email}</strong><small>Manage account</small></span>
-          </div>
+          <UserButton />
         </div>
       </aside>
       <main className="main-panel">
         <header className="topbar">
-          <div className="breadcrumb"><span>HR workspace</span><span className="breadcrumb-divider">/</span><strong>RH Flow</strong></div>
-          <div className="topbar-right"><ThemeToggle /><span className="top-avatar">{(email?.[0] || "H").toUpperCase()}</span></div>
+          <div className="topbar-brand"><Brand home /></div>
+          <div className="workspace-identity">
+            <strong title={email}>{name || email}</strong>
+            <ul className="role-badges" aria-label={t("Your roles")}>
+              {roles.map((role) => <li className="role-badge" key={role}>{t(roleLabels[role] || role)}</li>)}
+            </ul>
+          </div>
+          <div className="appearance-controls"><LanguagePicker /><ThemeToggle /></div>
         </header>
-        {children}
+        <Suspense fallback={<p className="page-content muted" role="status">{t("Loading page…")}</p>}>{children}</Suspense>
       </main>
     </div>
   );
 }
 
 export default function App() {
-  const { getToken, isLoaded, isSignedIn } = useAuth();
+  const { t } = useLanguage();
+  const { getToken, isLoaded, isSignedIn, sessionId } = useAuth();
   const { user } = useUser();
   const getApiToken = useCallback(async () => {
+    if (!sessionId) throw new Error("Your Clerk session has expired. Sign in again.");
     const token = await getToken();
     if (!token) throw new Error("Your Clerk session has expired. Sign in again.");
     return token;
-  }, [getToken]);
-  const email = user?.primaryEmailAddress?.emailAddress || "";
-
-  const [profile, setProfile] = useState(null);
-  const [profileError, setProfileError] = useState("");
-
-  useEffect(() => {
-    let current = true;
-    setProfile(null);
-    setProfileError("");
-    if (isSignedIn) apiRequest("/api/auth/me", { token: getApiToken }).then(
-      (result) => { if (current) setProfile(result); },
-      (failure) => { if (current) setProfileError(failure.message); },
-    );
-    return () => { current = false; };
-  }, [getApiToken, isSignedIn, user?.id]);
-
+  }, [getToken, sessionId]);
+  const { record: profile, error: profileError, reload } = useRecord(isSignedIn ? "/api/auth/me" : null, getApiToken);
 
   if (!isLoaded) {
-    return <main className="auth-page"><section className="auth-panel">Loading your workspace…</section></main>;
+    return <main className="auth-page"><section className="auth-panel">{t("Loading your workspace…")}</section></main>;
   }
 
   if (isSignedIn && !profile) {
     return <main className="auth-page"><section className="auth-panel">
-      <div className="auth-toolbar"><Brand /><ThemeToggle /></div>
-      {profileError ? <p className="message message-error" role="alert">{profileError}</p> : <p role="status">Loading your permissions…</p>}
+      <div className="auth-toolbar"><Brand /><div className="appearance-controls"><LanguagePicker /><ThemeToggle /></div></div>
+      {profileError ? <>
+        <p className="message message-error" role="alert">{t(profileError)}</p>
+        <button className="button button-outline" onClick={reload}>{t("Try again")}</button>
+      </> : <p role="status">{t("Loading your permissions…")}</p>}
     </section></main>;
   }
 
   const roles = profile?.roles || [];
+  const name = user?.fullName?.trim();
   const landing = roles.includes("validator") || roles.includes("hr_manager") ? "/dossiers" : "/templates";
   const home = isSignedIn ? landing : "/sign-in";
   const canEditTemplates = roles.includes("template_admin") || roles.includes("hr_manager");
   const workspace = (page, allowed = true) => !isSignedIn
     ? <AuthPage mode="sign-in" returnTo={window.location.pathname} />
     : allowed
-    ? <AppShell email={email} roles={roles}>{page}</AppShell>
+    ? <AppShell profile={profile} name={name}>{page}</AppShell>
     : <Navigate to={home} replace />;
 
   return (
@@ -152,6 +139,7 @@ export default function App() {
       <Route path="/templates/:formId" element={workspace(<TemplateEditor token={getApiToken} />, canEditTemplates)} />
       <Route path="/dossiers" element={workspace(<DossiersPage token={getApiToken} />)} />
       <Route path="/dossiers/:dossierId" element={workspace(<DossierPage token={getApiToken} />)} />
+      <Route path="/account" element={workspace(<AccountPage profile={profile} name={name} />)} />
       <Route path="/generate" element={workspace(<ImportPage token={getApiToken} />, roles.includes("template_admin"))} />
       <Route path="*" element={<Navigate to={home} replace />} />
     </Routes>

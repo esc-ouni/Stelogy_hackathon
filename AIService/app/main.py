@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 import os
 import re
 from io import BytesIO
@@ -10,19 +12,33 @@ from docx.oxml.xmlchemy import BaseOxmlElement
 from docx.opc.exceptions import PackageNotFoundError
 from docx.text.paragraph import Paragraph
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from httpx import HTTPError
+from lxml.etree import XMLSyntaxError
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 from pydantic import BaseModel, Field, StrictInt, ValidationError, field_validator, model_validator
 
+from app.draft_source import candidate_fields, source_title, unique_field_name
+from app.models_catalog import available_chat_models
+
 MAX_FILE_SIZE = 20 * 1024 * 1024
 MAX_DOCUMENT_CHARS = 100_000
+MAX_CONCURRENT_SECTIONS = 3
+DETECTION_TIMEOUT = 15
+ANALYSIS_TIMEOUT = int(os.getenv("AI_ANALYSIS_TIMEOUT_SECONDS", "120"))
 AIHUBMIX_BASE_URL = os.getenv("AIHUBMIX_BASE_URL", "https://aihubmix.com/v1")
-AI_MODEL = os.getenv("AI_MODEL", "qwen3.7-flash")
+AI_MODEL = os.getenv("AI_MODEL", "qwen3.8-flash")
 app = FastAPI(title="DOCX Form AI Service", version="0.1.0")
+logger = logging.getLogger("uvicorn.error").getChild("rhflow.analysis")
 
 
 class FieldCondition(BaseModel):
     field: str
     equals: str | bool
+
+
+class RuleEvidence(BaseModel):
+    evidence: Literal["explicit", "inferred", "uncertain"] = "uncertain"
+    source: str = ""
 
 
 class SignerProposal(BaseModel):
@@ -31,6 +47,7 @@ class SignerProposal(BaseModel):
     email: str = ""
     evidence: Literal["explicit", "inferred", "uncertain"] = "uncertain"
     source: str = ""
+    order_evidence: RuleEvidence | None = None
 
 
 class FormField(BaseModel):
@@ -41,9 +58,12 @@ class FormField(BaseModel):
     source: str = ""
     evidence: Literal["explicit", "inferred", "uncertain"] = "uncertain"
     requirement: Literal["required", "optional", "undetermined"] = "undetermined"
+    requirement_evidence: RuleEvidence | None = None
+    visibility_evidence: RuleEvidence | None = None
+    choice_evidence: RuleEvidence | None = None
     visible_when: FieldCondition | None = None
-    columns: list[str] = Field(default_factory=list)
-    rows: list[str] = Field(default_factory=list)
+    columns: list[str] = Field(default_factory=list, max_length=50)
+    rows: list[str] = Field(default_factory=list, max_length=200)
     required: bool = False
     options: list[str] = Field(default_factory=list)
     placeholder: str | None = None
@@ -65,10 +85,11 @@ class FormField(BaseModel):
 
 class GeneratedForm(BaseModel):
     title: str = Field(min_length=1, max_length=300)
-    description: str = Field(max_length=2000)
+    description: str = Field(default="", max_length=2000)
     fields: list[FormField]
     signers: list[SignerProposal] = Field(default_factory=list)
     validator: SignerProposal | None = None
+    analysis_warning: str | None = None
 
     @field_validator("title")
     @classmethod
@@ -121,10 +142,16 @@ multiple choices. When exclusivity is unclear flag evidence as uncertain for rev
 For each field propose requirement (required, optional or undetermined), required
 (boolean), and evidence (explicit, inferred or uncertain). If a condition is present,
 place its controlling field first and include visible_when: {field, equals}.
+For requiredness include requirement_evidence: {evidence, source}. Use the same
+shape for visibility_evidence on conditional fields and choice_evidence on choice
+groups. Cite the passage that supports that specific rule, or leave source empty
+and flag uncertainty when the document gives no support. Explicit choice rules
+must say or show that only one or several options can be selected.
 Represent signature boxes as ordered signers with role, name, email, evidence,
 and a short exact source quote. Leave missing names and email addresses empty.
 Never derive an email address from a name or assign a general HR mailbox to a
-signer. Visual order alone is inferred. For an explicitly indicated reviewer or
+signer. Add order_evidence with the same shape. Visual order alone is inferred.
+For an explicitly indicated reviewer or
 approval role, return validator with the same keys and its own source quote.
 Leave validator null if the document does not identify a reviewer. Keep this
 approval separate from signatures unless the source calls for both actions.
@@ -143,26 +170,102 @@ def unwrap_json(response_text: str) -> str:
     response_text = response_text.strip()
     if response_text.startswith("```") and response_text.endswith("```"):
         response_text = response_text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+    try:
+        json.loads(response_text)
+    except ValueError:
+        start = response_text.find("{")
+        if start >= 0:
+            try:
+                _, length = json.JSONDecoder().raw_decode(response_text[start:])
+                return response_text[start:start + length]
+            except ValueError:
+                pass
     return response_text
 
 
-def parse_generated_form(response_text: str, source: str) -> GeneratedForm:
+def usable_form(response_text: str, source: str) -> GeneratedForm:
     try:
-        form = GeneratedForm.model_validate_json(unwrap_json(response_text))
-        contacts = [*form.signers, *([form.validator] if form.validator else [])]
-        for item in [*form.fields, *contacts]:
-            if not item.source or item.source.casefold() not in source.casefold():
-                item.source = ""
+        document = json.loads(unwrap_json(response_text))
+        if isinstance(document, dict):
+            document = document.get("forms", document.get("form", document))
+        if isinstance(document, list) and len(document) == 1:
+            document = document[0]
+        try:
+            form = GeneratedForm.model_validate(document)
+            form.analysis_warning = None
+            return form
+        except ValidationError as exc:
+            logger.info("form_output_repair %s", " ".join(error["type"] for error in exc.errors()[:8]))
+        if not isinstance(document, dict) or not isinstance(document.get("fields"), list):
+            raise GenerationOutputError("AI analysis did not return recognizable fields.")
+        fields = []
+        seen = set()
+        for item in document["fields"]:
+            if not isinstance(item, dict) or not isinstance(item.get("label"), str) or not item["label"].strip():
+                continue
+            item = {key: value for key, value in item.items() if value is not None}
+            name = item.get("name")
+            if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name) or name in seen:
+                name = unique_field_name(item["label"], seen)
+            seen.add(name)
+            item["name"] = name
+            item["label"] = item["label"].strip()[:300]
+            try:
+                fields.append(FormField.model_validate(item))
+            except ValidationError:
+                fields.append(FormField(name=name, label=item["label"], type="text",
+                                        source=item.get("source") if isinstance(item.get("source"), str) else ""))
+        if not fields:
+            raise GenerationOutputError("AI analysis did not return recognizable fields.")
+        title = document.get("title")
+        description = document.get("description")
+        return GeneratedForm(
+            title=title.strip()[:300] if isinstance(title, str) and title.strip() else source_title(source),
+            description=description[:2000] if isinstance(description, str) else "",
+            fields=fields,
+            signers=valid_contacts(document.get("signers")),
+            validator=next(iter(valid_contacts([document.get("validator")])), None),
+            analysis_warning="Some AI suggestions needed repair. Review all fields and workflow roles against Word.",
+        )
+    except (ValueError, TypeError) as exc:
+        raise GenerationOutputError("AI analysis returned an unusable form response.") from exc
+
+
+def valid_contacts(items: object) -> list[SignerProposal]:
+    contacts = []
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict):
+            continue
+        try:
+            contacts.append(SignerProposal.model_validate({key: value for key, value in item.items() if value is not None}))
+        except ValidationError:
+            continue
+    return contacts
+
+
+def parse_generated_form(response_text: str, source: str) -> GeneratedForm:
+    form = usable_form(response_text, source)
+    contacts = form.signers + ([form.validator] if form.validator else [])
+    folded_source = source.casefold()
+    rules = [rule for field in form.fields for rule in (
+        field.requirement_evidence, field.visibility_evidence, field.choice_evidence
+    ) if rule is not None]
+    rules.extend(signer.order_evidence for signer in form.signers if signer.order_evidence is not None)
+    for item in [*form.fields, *contacts, *rules]:
+        if not item.source or item.source.casefold() not in folded_source:
+            item.source = ""
+            if item.evidence == "explicit" or not isinstance(item, RuleEvidence):
                 item.evidence = "uncertain"
-        for contact in contacts:
-            addresses = re.findall(r"[\w.+%-]+@[\w.-]+\.[a-zA-Z]{2,}", contact.source)
-            if contact.email.casefold() not in {address.casefold() for address in addresses}:
-                contact.email = ""
-        for field in form.fields:
-            field.required = field.requirement == "required"
-        return form
-    except ValidationError as exc:
-        raise GenerationOutputError("AIHubMix returned text that did not match the form schema.") from exc
+    for contact in contacts:
+        addresses = re.findall(r"[\w.+%-]+@[\w.-]+\.[a-zA-Z]{2,}", contact.source)
+        if contact.email.casefold() not in {address.casefold() for address in addresses}:
+            contact.email = ""
+        if contact.name and contact.name.casefold() not in folded_source:
+            contact.name = ""
+            contact.evidence = "uncertain"
+    for field in form.fields:
+        field.required = field.requirement == "required"
+    return form
 
 
 def content_text(content: object) -> str:
@@ -202,7 +305,8 @@ async def detect_form_sections(client: AsyncOpenAI, model: str, document_text: s
     completion = await client.chat.completions.create(
         model=model,
         messages=prompt_input(numbered_text, DETECTION_PROMPT),
-        max_tokens=16384,
+        max_tokens=1024,
+        **model_options(model),
     )
     try:
         starts = FormBoundaries.model_validate_json(unwrap_json(completion_text(completion))).start_lines
@@ -216,6 +320,54 @@ async def detect_form_sections(client: AsyncOpenAI, model: str, document_text: s
     # Keep any document-wide preamble with the first form.
     boundaries = [0, *(line - 1 for line in starts[1:]), len(lines)]
     return ["\n".join(lines[start:end]) for start, end in zip(boundaries, boundaries[1:])]
+
+
+def model_options(model: str) -> dict:
+    if "deepseek-v4" in model.lower():
+        return {"extra_body": {"thinking": {"type": "disabled"}}, "response_format": {"type": "json_object"}}
+    if model.lower().startswith("qwen3.") and "thinking" not in model.lower():
+        return {"extra_body": {"enable_thinking": False}}
+    return {}
+
+
+def local_forms(sections: list[str], warning: str) -> list[GeneratedForm]:
+    return [local_form(section, warning) for section in sections]
+
+
+def local_form(section: str, warning: str) -> GeneratedForm:
+    return GeneratedForm(title=source_title(section), fields=candidate_fields(section), analysis_warning=warning)
+
+
+def local_sections(source: str) -> list[str]:
+    starts = [match.start() for match in re.finditer(r"(?im)^\[(?:Heading[^\]]*|Title[^\]]*|Paragraph)\] RH\s*\d+\b", source)]
+    boundaries = [0, *starts[1:], len(source)]
+    return [source[start:end] for start, end in zip(boundaries, boundaries[1:])]
+
+
+async def generate_sections(client: AsyncOpenAI, model: str, sections: list[str], deadline: float) -> list[GeneratedForm]:
+    slots = asyncio.Semaphore(MAX_CONCURRENT_SECTIONS)
+
+    async def generate_section(section: str) -> GeneratedForm:
+        try:
+            async with asyncio.timeout_at(deadline), slots:
+                completion = await client.chat.completions.create(
+                    model=model,
+                    messages=prompt_input(section),
+                    max_tokens=8192,
+                    **model_options(model),
+                )
+            response_text = completion_text(completion)
+            if not response_text.strip():
+                reason = completion_diagnostics(completion).get("finish_reason", "unknown")
+                raise GenerationOutputError(f"AIHubMix returned no form text (finish reason: {reason}).")
+            return parse_generated_form(response_text, section)
+        except (APITimeoutError, TimeoutError):
+            return local_form(section, "AI analysis reached its time limit. Review these fields from Word.")
+        except (APIConnectionError, APIStatusError, GenerationOutputError) as exc:
+            logger.info("form_analysis_fallback %s", type(exc).__name__)
+            return local_form(section, "AI analysis could not finish this form. Review these fields from Word.")
+
+    return await asyncio.gather(*(generate_section(section) for section in sections))
 
 
 def extract_checkbox_states(element: BaseOxmlElement) -> list[str]:
@@ -253,7 +405,7 @@ def append_checkbox_states(text: str, element: BaseOxmlElement) -> str:
 def extract_document_text(document_bytes: bytes) -> str:
     try:
         document = Document(BytesIO(document_bytes))
-    except (BadZipFile, PackageNotFoundError, ValueError) as exc:
+    except (BadZipFile, PackageNotFoundError, XMLSyntaxError, ValueError, KeyError) as exc:
         raise HTTPException(status_code=400, detail="The uploaded file is not a valid DOCX document.") from exc
 
     content = []
@@ -305,45 +457,52 @@ def resolve_model(model: str | None) -> str:
     return selected_model
 
 
+@app.get("/api/models")
+async def list_models() -> dict:
+    api_key = os.getenv("AIHUBMIX_API_KEY")
+    try:
+        models = await available_chat_models(api_key, AIHUBMIX_BASE_URL) if api_key else []
+    except (APIConnectionError, APIStatusError, HTTPError, ValueError, KeyError, TypeError):
+        models = []
+    return {"default_model": AI_MODEL, "models": models}
+
+
 @app.post("/api/forms/generate", response_model=GeneratedForm | GeneratedForms)
 async def generate_form(
     file: UploadFile = File(...),
     model: str | None = Form(default=None, max_length=255),
 ) -> GeneratedForm | GeneratedForms:
+    selected_model = resolve_model(model)
+    document_text = await extract_uploaded_document(file)
+    api_key = os.getenv("AIHUBMIX_API_KEY")
+    if api_key:
+        started = asyncio.get_running_loop().time()
+        deadline = started + ANALYSIS_TIMEOUT
+        client = AsyncOpenAI(api_key=api_key, base_url=AIHUBMIX_BASE_URL, timeout=ANALYSIS_TIMEOUT, max_retries=0)
+        try:
+            try:
+                async with asyncio.timeout_at(min(started + DETECTION_TIMEOUT, deadline)):
+                    sections = await detect_form_sections(client, selected_model, document_text)
+            except (APIConnectionError, APIStatusError, GenerationOutputError, TimeoutError):
+                sections = local_sections(document_text)
+            forms = await generate_sections(client, selected_model, sections, deadline)
+        finally:
+            await client.close()
+    else:
+        forms = local_forms(local_sections(document_text), "AI is unavailable. Review these fields from Word.")
+    return forms[0] if len(forms) == 1 else GeneratedForms(forms=forms)
+
+
+async def extract_uploaded_document(file: UploadFile) -> str:
     if not file.filename or not file.filename.lower().endswith(".docx"):
         raise HTTPException(status_code=415, detail="Upload a .docx document.")
-
-    selected_model = resolve_model(model)
     document_bytes = await file.read(MAX_FILE_SIZE + 1)
     if len(document_bytes) > MAX_FILE_SIZE:
         raise HTTPException(status_code=413, detail="DOCX files must be 20 MB or smaller.")
 
-    document_text = extract_document_text(document_bytes)
-    api_key = os.getenv("AIHUBMIX_API_KEY")
-    if not api_key:
-        raise HTTPException(status_code=503, detail="AIHUBMIX_API_KEY is not configured.")
+    return await asyncio.to_thread(extract_document_text, document_bytes)
 
-    client = AsyncOpenAI(api_key=api_key, base_url=AIHUBMIX_BASE_URL)
-    try:
-        sections = await detect_form_sections(client, selected_model, document_text)
-        forms = []
-        for section in sections:
-            completion = await client.chat.completions.create(
-                model=selected_model,
-                messages=prompt_input(section),
-                max_tokens=16384,
-            )
-            response_text = completion_text(completion)
-            if not response_text.strip():
-                reason = completion_diagnostics(completion).get("finish_reason", "unknown")
-                raise GenerationOutputError(f"AIHubMix returned no form text (finish reason: {reason}).")
-            forms.append(parse_generated_form(response_text, section))
-        return forms[0] if len(forms) == 1 else GeneratedForms(forms=forms)
-    except (APIConnectionError, APITimeoutError) as exc:
-        raise HTTPException(status_code=502, detail="Could not reach AIHubMix.") from exc
-    except APIStatusError as exc:
-        raise HTTPException(status_code=502, detail="AIHubMix could not generate the forms.") from exc
-    except GenerationOutputError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    finally:
-        await client.close()
+
+@app.post("/api/documents/extract")
+async def extract_source(file: UploadFile = File(...)) -> dict[str, str]:
+    return {"text": await extract_uploaded_document(file)}
