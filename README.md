@@ -63,6 +63,8 @@ make prod-logs
 
 `make prod-up` rebuilds the frontend with the production publishable key and checks the backend runtime configuration before starting the stack. Open `https://lesspapermoreimpact.com` and sign in as the provisioned HR user. Send a test invitation and open the signing link in a private window to verify the emailed-code flow.
 
+Use `make prod-stop` to stop the stack, or `make prod-stop SERVICE=caddy` to stop only Caddy. Use `make prod-down` to remove containers and networks, or `make prod-clean` to also remove locally built images. These commands preserve the SQLite and Caddy volumes and work without the production environment file. For a legacy container named `stelogy_hackathon-caddy-1`, use `make prod-down PROD_COMPOSE_PROJECT_NAME=stelogy_hackathon` to remove that Compose stack.
+
 ## Commands
 
 - `make check` builds the service images and runs backend syntax checks and unit tests.
