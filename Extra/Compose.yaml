@@ -5,8 +5,6 @@ services:
       args:
         VITE_CLERK_PUBLISHABLE_KEY: ${VITE_CLERK_PUBLISHABLE_KEY:-}
         VITE_API_URL: ${VITE_API_URL:-}
-    ports:
-      - "127.0.0.1:${RH_FLOW_WEB_PORT:-8080}:80"
     depends_on:
       - backend
   backend:
@@ -26,8 +24,6 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
       SMTP_USE_TLS: ${SMTP_USE_TLS-true}
-    ports:
-      - "127.0.0.1:${RH_FLOW_API_PORT:-8000}:8000"
     volumes:
       - sqlite-data:/data
     depends_on:

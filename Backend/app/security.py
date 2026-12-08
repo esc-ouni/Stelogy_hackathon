@@ -18,6 +18,12 @@ from app.models import HRUser
 bearer_scheme = HTTPBearer(auto_error=False)
 CLERK_ISSUER = os.getenv("CLERK_ISSUER", "").strip().rstrip("/")
 CLERK_SECRET_KEY = os.getenv("CLERK_SECRET_KEY", "").strip()
+if os.getenv("CLERK_ENVIRONMENT") == "production":
+    if not CLERK_SECRET_KEY.startswith("sk_live_") or len(CLERK_SECRET_KEY) == len("sk_live_"):
+        raise RuntimeError("Clerk Production requires CLERK_SECRET_KEY to be an sk_live_ key.")
+    if not CLERK_ISSUER.startswith("https://") or not CLERK_ISSUER[8:]:
+        raise RuntimeError("Clerk Production requires CLERK_ISSUER to be the HTTPS Frontend API URL.")
+
 CLERK_AUTHORIZED_PARTIES = {
     party.strip()
     for party in os.getenv(

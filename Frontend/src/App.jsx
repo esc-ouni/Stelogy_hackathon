@@ -865,7 +865,7 @@ function FormDetailPage({ token }) {
   );
 }
 
-function EmailFormInvitationPage() {
+export function EmailFormInvitationPage() {
   const { token } = useParams();
   const [invitation, setInvitation] = useState(null);
   const [codeRequested, setCodeRequested] = useState(false);
@@ -1037,7 +1037,6 @@ export default function App() {
       <Route path="/dashboard" element={isSignedIn ? <AppShell email={email}><Dashboard token={getApiToken} /></AppShell> : <Navigate to="/sign-in" replace />} />
       <Route path="/generate" element={isSignedIn ? <AppShell email={email}><GeneratePage token={getApiToken} /></AppShell> : <Navigate to="/sign-in" replace />} />
       <Route path="/forms/:formId" element={isSignedIn ? <AppShell email={email}><FormDetailPage token={getApiToken} /></AppShell> : <Navigate to="/sign-in" replace />} />
-      <Route path="/respond/:token" element={<EmailFormInvitationPage />} />
       <Route path="*" element={<Navigate to={isSignedIn ? "/dashboard" : "/sign-in"} replace />} />
     </Routes>
   );
