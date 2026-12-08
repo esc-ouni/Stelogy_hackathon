@@ -4,12 +4,13 @@ COMPOSE ?= docker compose
 COMPOSE_PROJECT_NAME ?= $(shell printf "%s" "$(notdir $(CURDIR))" | tr A-Z a-z | tr -cd "a-z0-9_-" | sed "s/^[-_]*//")
 DC = $(COMPOSE) --env-file Extra/.env -p $(COMPOSE_PROJECT_NAME) -f Extra/Compose.yaml -f Extra/Compose.dev.yaml
 PROD_COMPOSE_PROJECT_NAME ?= $(COMPOSE_PROJECT_NAME)-prod
-PROD_DC = env -u VITE_CLERK_PUBLISHABLE_KEY -u CLERK_SECRET_KEY -u CLERK_ISSUER $(COMPOSE) --env-file Extra/production/.env -p $(PROD_COMPOSE_PROJECT_NAME) -f Extra/Compose.yaml -f Extra/Compose.prod.yaml
+PROD_STACK = env -u VITE_CLERK_PUBLISHABLE_KEY -u CLERK_SECRET_KEY -u CLERK_ISSUER $(COMPOSE) -p $(PROD_COMPOSE_PROJECT_NAME) -f Extra/Compose.yaml -f Extra/Compose.prod.yaml
+PROD_DC = $(PROD_STACK) --env-file Extra/production/.env
 RH_FLOW_WEB_PORT ?= 8080
 
 .DEFAULT_GOAL := up
 
-.PHONY: prod-up prod-logs
+.PHONY: prod-up prod-logs prod-stop prod-down prod-clean
 
 .PHONY: help up stop down restart re recreate build rebuild logs logs-be logs-fe 	status monitor shell-be shell-fe check clean
 
@@ -20,6 +21,9 @@ help:
 		'  make / make up    Build and start RH Flow and AI services' \
 		'  make prod-up      Build and start RH Flow with Caddy HTTPS' \
 		'  make prod-logs    Show production logs (optionally set SERVICE=backend)' \
+		'  make prod-stop    Stop production containers (optionally set SERVICE=caddy)' \
+		'  make prod-down    Remove production containers and networks' \
+		'  make prod-clean   Remove production containers, networks, and locally built images' \
 		'  make stop         Stop containers' \
 		'  make down         Remove containers and preserve SQLite data' \
 		'  make restart      Restart existing containers' \
@@ -49,6 +53,15 @@ prod-up:
 
 prod-logs:
 	$(PROD_DC) logs --tail=100 $(SERVICE)
+
+prod-stop:
+	$(PROD_STACK) stop $(SERVICE)
+
+prod-down:
+	$(PROD_STACK) down
+
+prod-clean:
+	$(PROD_STACK) down --rmi local
 
 stop:
 	$(DC) stop

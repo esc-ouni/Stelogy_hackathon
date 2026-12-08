@@ -16,14 +16,12 @@ services:
     build:
       args:
         CLERK_ENVIRONMENT: production
-        CLERK_ISSUER: ${CLERK_ISSUER:?Set the Clerk Production Frontend API URL in Extra/production/.env}
-        VITE_CLERK_PUBLISHABLE_KEY: ${VITE_CLERK_PUBLISHABLE_KEY:?Set the Clerk Production publishable key in Extra/production/.env}
+        CLERK_ISSUER: ${CLERK_ISSUER:-}
         VITE_API_URL: ""
   backend:
     restart: unless-stopped
     environment:
       CLERK_ENVIRONMENT: production
-      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:?Set the Clerk Production secret key in Extra/production/.env}
       PUBLIC_APP_URL: https://lesspapermoreimpact.com
       CLERK_AUTHORIZED_PARTIES: https://lesspapermoreimpact.com
   ai-service:
