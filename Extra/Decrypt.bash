@@ -1,21 +1,31 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+usage() {
+    printf 'Usage: %s [--prod]\n' "$0"
+}
+
 if [[ ${1:-} == -h || ${1:-} == --help ]]; then
-    printf 'Usage: %s\nDecrypts Extra/.env.enc to Extra/.env. Set ENV_PASSPHRASE or enter it when prompted.\n' "$0"
+    usage
+    printf 'Decrypts .env.enc to .env in Extra/ (default) or Extra/production/ (--prod).\n'
+    printf 'Set ENV_PASSPHRASE or enter it when prompted.\n'
     exit 0
 fi
-if (( $# != 0 )); then
-    printf 'Usage: %s\n' "$0" >&2
+
+config_dir=Extra
+if [[ $# == 1 && $1 == --prod ]]; then
+    config_dir=Extra/production
+elif (( $# != 0 )); then
+    usage >&2
     exit 2
 fi
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-input="$repo_root/Extra/.env.enc"
-output="$repo_root/Extra/.env"
+input="$repo_root/$config_dir/.env.enc"
+output="$repo_root/$config_dir/.env"
 
 if [[ ! -f "$input" || -d "$output" ]]; then
-    printf 'Expected a file at Extra/.env.enc and a file destination at Extra/.env.\n' >&2
+    printf 'Expected a file at %s/.env.enc and a file destination at %s/.env.\n' "$config_dir" "$config_dir" >&2
     exit 1
 fi
 
@@ -31,7 +41,7 @@ fi
 unset ENV_PASSPHRASE
 
 umask 077
-temp_file="$(mktemp "$repo_root/Extra/.env-tmp.XXXXXXXX")"
+temp_file="$(mktemp "$repo_root/$config_dir/.env-tmp.XXXXXXXX")"
 trap 'rm -f -- "$temp_file"' EXIT
 if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha256 \
     -in "$input" -out "$temp_file" -pass fd:3 3<<<"$passphrase"; then
@@ -39,4 +49,4 @@ if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha256 \
     exit 1
 fi
 mv -f -- "$temp_file" "$output"
-printf 'Decrypted Extra/.env.enc into Extra/.env.\n'
+printf 'Decrypted %s/.env.enc into %s/.env.\n' "$config_dir" "$config_dir"
