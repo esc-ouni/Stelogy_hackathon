@@ -27,8 +27,6 @@ services:
       CLERK_AUTHORIZED_PARTIES: https://lesspapermoreimpact.com
   ai-service:
     restart: unless-stopped
-  storage-ai-service:
-    restart: unless-stopped
 volumes:
   caddy-data:
   caddy-config:

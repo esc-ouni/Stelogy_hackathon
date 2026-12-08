@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 from docx import Document
 from fastapi import UploadFile
 
-from app.main import generate_form, generate_form_stream
+from app.main import generate_form, parse_generated_form
 
 
 def create_docx(*, two_forms: bool = False) -> bytes:
@@ -54,14 +54,6 @@ def generated_form(title, name, label, field_type):
     }
 
 
-async def chunks(payload):
-    response_text = json.dumps(payload)
-    for text, reason in [(response_text[:20], None), (response_text[20:], "stop")]:
-        yield SimpleNamespace(
-            choices=[SimpleNamespace(delta=SimpleNamespace(content=text), finish_reason=reason)]
-        )
-
-
 class FormGenerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_generate_form_reads_chat_completion_text(self) -> None:
         expected = generated_form("Demande de congé", "depart", "Date de départ", "date")
@@ -74,7 +66,8 @@ class FormGenerationTests(unittest.IsolatedAsyncioTestCase):
         ):
             result = await generate_form(upload_docx(), model="test-model")
 
-        self.assertEqual(result.model_dump(), expected)
+        self.assertEqual(result.title, expected["title"])
+        self.assertEqual(result.fields[0].label, "Date de départ")
         self.assertEqual(client.chat.completions.create.await_count, 2)
         self.assertEqual(
             client.chat.completions.create.await_args.kwargs["model"],
@@ -82,60 +75,21 @@ class FormGenerationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("input", client.chat.completions.create.await_args.kwargs)
 
-    async def test_stream_returns_two_validated_forms_in_document_order(self) -> None:
-        first = generated_form("Demande de congé", "depart", "Date de départ", "date")
-        second = generated_form("Remboursement de frais", "montant", "Montant", "number")
+    async def test_split_forms_keep_document_order(self):
+        forms = [generated_form("Congés", "date", "Date", "date"),
+                 generated_form("Frais", "montant", "Montant", "amount")]
         client = AsyncMock()
-        client.chat.completions.create.side_effect = [
-            completion({"start_lines": [1, 5]}),
-            chunks(first),
-            chunks(second),
-        ]
+        client.chat.completions.create.side_effect = [completion({"start_lines": [1, 5]}), *map(completion, forms)]
+        with patch.dict(os.environ, {"AIHUBMIX_API_KEY": "test-key"}), patch("app.main.AsyncOpenAI", return_value=client):
+            result = await generate_form(upload_docx(two_forms=True), model="test-model")
+        self.assertEqual([form.title for form in result.forms], ["Congés", "Frais"])
+        self.assertNotIn("Montant", client.chat.completions.create.await_args_list[1].kwargs["messages"][1]["content"])
 
-        with (
-            patch.dict(os.environ, {"AIHUBMIX_API_KEY": "test-key"}),
-            patch("app.main.AsyncOpenAI", return_value=client),
-        ):
-            response = await generate_form_stream(upload_docx(two_forms=True), model="test-model")
-            frames = [frame async for frame in response.body_iterator]
-
-        output = "".join(frames)
-        self.assertNotIn("event: output_delta", output)
-        self.assertIn("Generating form 2 of 2.", output)
-        self.assertIn('"finish_reason": "stop"', output)
-        self.assertTrue(frames[-1].startswith("event: result\n"))
-        self.assertEqual(json.loads(frames[-1].split("data: ", 1)[1]), {"forms": [first, second]})
-        _, first_call, second_call = client.chat.completions.create.await_args_list
-        first_source = first_call.kwargs["messages"][1]["content"]
-        second_source = second_call.kwargs["messages"][1]["content"]
-        self.assertIn("Date de départ", first_source)
-        self.assertNotIn("Montant", first_source)
-        self.assertIn("Montant", second_source)
-        self.assertNotIn("Date de départ", second_source)
-        self.assertTrue(first_call.kwargs["stream"])
-        self.assertTrue(second_call.kwargs["stream"])
-
-    async def test_stream_rejects_batch_when_second_draft_is_invalid(self) -> None:
-        first = generated_form("Demande de congé", "depart", "Date de départ", "date")
-        invalid = generated_form("Remboursement de frais", "montant", "Montant", "number")
-        invalid["fields"] *= 2
-        client = AsyncMock()
-        client.chat.completions.create.side_effect = [
-            completion({"start_lines": [1, 5]}),
-            chunks(first),
-            chunks(invalid),
-        ]
-
-        with (
-            patch.dict(os.environ, {"AIHUBMIX_API_KEY": "test-key"}),
-            patch("app.main.AsyncOpenAI", return_value=client),
-        ):
-            response = await generate_form_stream(upload_docx(two_forms=True), model="test-model")
-            frames = [frame async for frame in response.body_iterator]
-
-        self.assertNotIn("event: result", "".join(frames))
-        self.assertTrue(frames[-1].startswith("event: error\n"))
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_invented_signer_contact_is_removed(self):
+        proposal = generated_form("RH", "nom", "Nom", "text")
+        proposal["signers"] = [{"name": "Jane", "role": "DRH", "email": "jane@example.com", "source": "Signature DRH"}]
+        proposal["validator"] = {"role": "RH", "email": "rh@example.com", "source": "Validation RH rh@example.com"}
+        parsed = parse_generated_form(json.dumps(proposal), "Signature DRH\nValidation RH rh@example.com")
+        self.assertEqual(parsed.validator.email, "rh@example.com")
+        self.assertEqual(parsed.signers[0].email, "")
+        self.assertEqual(parsed.fields[0].requirement, "undetermined")

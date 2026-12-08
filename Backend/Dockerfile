@@ -7,6 +7,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 COPY test_main.py ./test_main.py
+COPY test_demo.py ./test_demo.py
+COPY test_workflows.py ./test_workflows.py
 
 EXPOSE 8000
 

@@ -1,11 +1,9 @@
 import hashlib
-import hmac
 import os
 import secrets
 import smtplib
 import ssl
 from email.message import EmailMessage
-from urllib.parse import quote
 
 
 class EmailConfigurationError(RuntimeError):
@@ -20,21 +18,8 @@ def hash_invitation_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def hash_verification_code(code: str) -> str:
-    secret = os.getenv("INVITATION_CODE_SECRET", "").strip()
-    if len(secret) < 32:
-        raise EmailConfigurationError(
-            "INVITATION_CODE_SECRET must contain at least 32 characters."
-        )
-    return hmac.new(secret.encode(), code.encode(), hashlib.sha256).hexdigest()
-
-
 def new_invitation_token() -> str:
     return secrets.token_urlsafe(32)
-
-
-def new_verification_code() -> str:
-    return f"{secrets.randbelow(100_000_000):08d}"
 
 
 def _send_email(recipient: str, subject: str, body: str) -> None:
@@ -69,27 +54,17 @@ def _send_email(recipient: str, subject: str, body: str) -> None:
         raise EmailDeliveryError("The invitation email could not be delivered.") from exc
 
 
-def send_form_invitation(recipient: str, form_title: str, token: str) -> None:
+def send_dossier_notification(recipient: str, dossier_id: str, subject: str) -> None:
     app_url = os.getenv("PUBLIC_APP_URL", "http://localhost:8080").rstrip("/")
-    link = f"{app_url}/respond/{quote(token)}"
-    _send_email(
-        recipient,
-        f"Form invitation: {form_title}",
-        (
-            f"You have been invited to complete '{form_title}'.\n\n"
-            f"Open your private form link: {link}\n\n"
-            "For your security, opening the link is not enough to access the form. "
-            "You will need to request an email verification code."
-        ),
-    )
+    _send_email(recipient, subject, f"Open the dossier in RH Flow: {app_url}/dossiers/{dossier_id}")
 
 
-def send_verification_code(recipient: str, form_title: str, code: str) -> None:
+def send_signature_invitation(recipient: str, token: str) -> None:
+    app_url = os.getenv("PUBLIC_APP_URL", "http://localhost:8080").rstrip("/")
+    if not app_url.startswith("https://") and os.getenv("CLERK_ENVIRONMENT") == "production":
+        raise EmailConfigurationError("Signature invitations require an HTTPS application URL.")
     _send_email(
         recipient,
-        f"Your verification code for {form_title}",
-        (
-            f"Your verification code is {code}.\n\n"
-            "The code expires in 10 minutes and can be used only once."
-        ),
+        "Signature requested in RH Flow",
+        f"Open your personal link to review the dossier and sign or refuse: {app_url}/sign#{token}",
     )
