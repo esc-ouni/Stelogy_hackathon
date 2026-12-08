@@ -1,7 +1,7 @@
 const prefix = "pk_live_";
 const key = process.env.VITE_CLERK_PUBLISHABLE_KEY || "";
 if (!key.startsWith(prefix) || key.length === prefix.length) {
-  throw new Error("Clerk Production requires VITE_CLERK_PUBLISHABLE_KEY to be a pk_live_ key.");
+  throw new Error("Set VITE_CLERK_PUBLISHABLE_KEY to a Clerk Production pk_live_ key in Extra/production/.env.");
 }
 
 // Clerk encodes the Frontend API hostname followed by a dollar sign.

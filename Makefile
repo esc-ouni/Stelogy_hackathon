@@ -4,7 +4,7 @@ COMPOSE ?= docker compose
 COMPOSE_PROJECT_NAME ?= $(shell printf "%s" "$(notdir $(CURDIR))" | tr A-Z a-z | tr -cd "a-z0-9_-" | sed "s/^[-_]*//")
 DC = $(COMPOSE) --env-file Extra/.env -p $(COMPOSE_PROJECT_NAME) -f Extra/Compose.yaml -f Extra/Compose.dev.yaml
 PROD_COMPOSE_PROJECT_NAME ?= $(COMPOSE_PROJECT_NAME)-prod
-PROD_STACK = env -u VITE_CLERK_PUBLISHABLE_KEY -u CLERK_SECRET_KEY -u CLERK_ISSUER $(COMPOSE) -p $(PROD_COMPOSE_PROJECT_NAME) -f Extra/Compose.yaml -f Extra/Compose.prod.yaml
+PROD_STACK = env -u VITE_CLERK_PUBLISHABLE_KEY -u NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY -u CLERK_SECRET_KEY -u CLERK_ISSUER $(COMPOSE) -p $(PROD_COMPOSE_PROJECT_NAME) -f Extra/Compose.yaml -f Extra/Compose.prod.yaml
 PROD_DC = $(PROD_STACK) --env-file Extra/production/.env
 RH_FLOW_WEB_PORT ?= 8080
 
