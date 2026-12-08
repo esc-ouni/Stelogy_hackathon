@@ -10,7 +10,7 @@ RH_FLOW_WEB_PORT ?= 8080
 
 .DEFAULT_GOAL := up
 
-.PHONY: prod-up prod-logs prod-stop prod-down prod-clean
+.PHONY: prod-up prod-logs prod-stop prod-down prod-clean demo-accounts
 
 .PHONY: help up stop down restart re recreate build rebuild logs logs-be logs-fe 	status monitor shell-be shell-fe check clean
 
@@ -19,6 +19,7 @@ help:
 	@printf '%s\n' \
 		'RH Flow — available targets' \
 		'  make / make up    Build and start RH Flow and AI services' \
+		'  make demo-accounts  Create or display local test logins for the platform roles' \
 		'  make prod-up      Build and start RH Flow with Caddy HTTPS' \
 		'  make prod-logs    Show production logs (optionally set SERVICE=backend)' \
 		'  make prod-stop    Stop production containers (optionally set SERVICE=caddy)' \
@@ -105,6 +106,9 @@ monitor:
 	$(DC) exec -T backend python -c "from urllib.request import urlopen; print(urlopen('http://127.0.0.1:8000/api/health', timeout=5).read().decode())"
 
 # Shells and checks
+demo-accounts:
+	@$(DC) exec -T backend python -m app.demo
+
 shell-be:
 	$(DC) exec backend sh
 
