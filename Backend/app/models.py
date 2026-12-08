@@ -65,6 +65,8 @@ class TemplateWorkflow(Base):
     family_id: Mapped[str] = mapped_column(String(36), index=True)
     version: Mapped[int] = mapped_column(Integer)
     validator_email: Mapped[str] = mapped_column(String(320))
+    validator_name: Mapped[str] = mapped_column(String(100), default="")
+    validator_role: Mapped[str] = mapped_column(String(100), default="")
     validator_proposal: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     signers: Mapped[list[dict[str, str]]] = mapped_column(JSON)
     managers: Mapped[list[str]] = mapped_column(JSON)
@@ -80,6 +82,7 @@ class Dossier(Base):
     requester_id: Mapped[str] = mapped_column(ForeignKey("hr_users.id"), index=True)
     requester_email: Mapped[str] = mapped_column(String(320))
     validator_email: Mapped[str] = mapped_column(String(320), index=True)
+    language: Mapped[str] = mapped_column(String(2), default="en")
     state: Mapped[str] = mapped_column(String(32), default="draft")
     revision: Mapped[int] = mapped_column(Integer, default=0)
     responses: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
@@ -100,6 +103,28 @@ class DossierAttachment(Base):
     digest: Mapped[str] = mapped_column(String(64))
 
 
+class RequestInvitation(Base):
+    __tablename__ = "request_invitations"
+
+    dossier_id: Mapped[str] = mapped_column(ForeignKey("dossiers.id"), primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class EmailVerification(Base):
+    __tablename__ = "email_verifications"
+
+    link_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    code_digest: Mapped[str | None] = mapped_column(String(64))
+    code_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    codes_sent: Mapped[int] = mapped_column(Integer)
+    attempts: Mapped[int] = mapped_column(Integer)
+    session_hash: Mapped[str | None] = mapped_column(String(64))
+    session_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class SignatureStep(Base):
     __tablename__ = "signature_steps"
 
@@ -112,6 +137,7 @@ class SignatureStep(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decision: Mapped[str | None] = mapped_column(String(16))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class DossierEvent(Base):

@@ -17,6 +17,11 @@ class FieldCondition(BaseModel):
     equals: str | bool
 
 
+class RuleEvidence(BaseModel):
+    evidence: Literal["explicit", "inferred", "uncertain"] = "uncertain"
+    source: str = ""
+
+
 class FormField(BaseModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9_]*$", max_length=64)
     label: str = Field(min_length=1, max_length=300)
@@ -26,9 +31,13 @@ class FormField(BaseModel):
     source: str = ""
     evidence: Literal["explicit", "inferred", "uncertain"] = "uncertain"
     requirement: Literal["required", "optional", "undetermined"] = "undetermined"
+    requirement_evidence: RuleEvidence | None = None
+    visibility_evidence: RuleEvidence | None = None
+    choice_evidence: RuleEvidence | None = None
     columns: list[str] = Field(default_factory=list, max_length=50)
     rows: list[str] = Field(default_factory=list, max_length=200)
     requirement_confirmed: bool = False
+    choice_mode_confirmed: bool = False
     visible_when: FieldCondition | None = None
     default_value: str | bool | list[str] | None = None
     options: list[str] = Field(default_factory=list)
@@ -45,9 +54,6 @@ class FormContent(BaseModel):
         names = [field.name for field in self.fields]
         if len(names) != len(set(names)):
             raise ValueError("Form field names must be unique.")
-        for index, field in enumerate(self.fields):
-            if field.visible_when and field.visible_when.field not in names[:index]:
-                raise ValueError("A visibility condition must reference an earlier field.")
         return self
 
 
@@ -57,11 +63,13 @@ class SignerProposal(BaseModel):
     email: str = ""
     evidence: Literal["explicit", "inferred", "uncertain"] = "uncertain"
     source: str = ""
+    order_evidence: RuleEvidence | None = None
 
 
 class GeneratedForm(FormContent):
     signers: list[SignerProposal] = Field(default_factory=list)
     validator: SignerProposal | None = None
+    analysis_warning: str | None = None
 
 
 class GeneratedForms(BaseModel):
@@ -71,12 +79,18 @@ class GeneratedForms(BaseModel):
 class FormGenerationJobRead(BaseModel):
     id: str
     source_filename: str
+    model_id: str | None = None
     status: Literal["queued", "processing", "completed", "failed"]
     form_id: str | None
     form_ids: list[str] = Field(default_factory=list)
     error: str | None
     created_at: datetime
     updated_at: datetime
+
+
+class GenerationModelsRead(BaseModel):
+    default_model: str | None = None
+    models: list[str] = Field(default_factory=list)
 
 
 class SubmissionCreate(BaseModel):

@@ -4,6 +4,12 @@ import secrets
 import smtplib
 import ssl
 from email.message import EmailMessage
+from urllib.parse import urlsplit
+
+from app.localization import current_language, translate
+
+
+INVITATION_TOKEN_LENGTH = 43
 
 
 class EmailConfigurationError(RuntimeError):
@@ -42,8 +48,13 @@ def _send_email(recipient: str, subject: str, body: str) -> None:
     message.set_content(body)
 
     try:
-        with smtplib.SMTP(host, port, timeout=15) as client:
-            if os.getenv("SMTP_USE_TLS", "true").strip().lower() in {"1", "true", "yes"}:
+        tls = os.getenv("SMTP_USE_TLS", "true").strip().lower() in {"1", "true", "yes"}
+        if tls and port == 465:
+            connection = smtplib.SMTP_SSL(host, port, timeout=15, context=ssl.create_default_context())
+        else:
+            connection = smtplib.SMTP(host, port, timeout=15)
+        with connection as client:
+            if tls and port != 465:
                 client.starttls(context=ssl.create_default_context())
             username = os.getenv("SMTP_USERNAME", "").strip()
             password = os.getenv("SMTP_PASSWORD", "")
@@ -54,17 +65,55 @@ def _send_email(recipient: str, subject: str, body: str) -> None:
         raise EmailDeliveryError("The invitation email could not be delivered.") from exc
 
 
-def send_dossier_notification(recipient: str, dossier_id: str, subject: str) -> None:
-    app_url = os.getenv("PUBLIC_APP_URL", "http://localhost:8080").rstrip("/")
-    _send_email(recipient, subject, f"Open the dossier in RH Flow: {app_url}/dossiers/{dossier_id}")
+def send_dossier_notification(recipient: str, dossier_id: str, subject: str, *, language: str = "en") -> None:
+    link = localized_link(f"dossiers/{dossier_id}", language)
+    _send_email(recipient, translate(subject, language=language),
+                translate("Open the dossier in RH Flow: {link}", language=language, link=link))
 
 
-def send_signature_invitation(recipient: str, token: str) -> None:
+def send_signature_invitation(recipient: str, token: str, *, language: str = "en") -> None:
+    _send_invitation(recipient, "sign", token, "Signature requested in RH Flow",
+                     "Open your personal link to review the dossier and sign or refuse:", language)
+
+
+def send_request_invitation(recipient: str, token: str, *, language: str = "en") -> None:
+    _send_invitation(recipient, "fill", token, "Form to complete in RH Flow",
+                     "Open your personal link to fill in and submit the form:", language)
+
+
+def _send_invitation(recipient: str, path: str, token: str, subject: str, greeting: str, language: str) -> None:
+    link = f"{localized_link(path, language)}#{token}"
+    instructions = "On the page, request a one-time email code to verify your access."
+    _send_email(recipient, translate(subject, language=language), "\n\n".join((
+        translate(greeting, language=language), link, translate(instructions, language=language),
+    )))
+
+
+def localized_link(path: str, language: str) -> str:
+    query = "?lang=fr" if language == "fr" else ""
+    return f"{public_app_url()}/{path}{query}"
+
+
+def public_app_url() -> str:
     app_url = os.getenv("PUBLIC_APP_URL", "http://localhost:8080").rstrip("/")
-    if not app_url.startswith("https://") and os.getenv("CLERK_ENVIRONMENT") == "production":
-        raise EmailConfigurationError("Signature invitations require an HTTPS application URL.")
+    try:
+        origin = urlsplit(app_url)
+    except ValueError as exc:
+        raise EmailConfigurationError("Configure a valid application URL for email invitations.") from exc
+    if not origin.hostname or origin.query or origin.fragment or origin.scheme not in {"https", "http"} or (
+        origin.scheme != "https" and os.getenv("CLERK_ENVIRONMENT") == "production"
+    ):
+        raise EmailConfigurationError("Configure a valid application URL for email invitations. Production requires HTTPS.")
+    return app_url
+
+
+def send_access_code(recipient: str, code: str) -> None:
+    language = current_language.get()
     _send_email(
         recipient,
-        "Signature requested in RH Flow",
-        f"Open your personal link to review the dossier and sign or refuse: {app_url}/sign#{token}",
+        translate("Your RH Flow verification code", language=language),
+        "\n\n".join((
+            translate("Your one-time verification code is {code}.", language=language, code=code),
+            translate("Enter it on the page you opened from your invitation. It expires in 10 minutes.", language=language),
+        )),
     )

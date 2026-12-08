@@ -1,3 +1,4 @@
+import { useLanguage } from "./i18n.jsx";
 import React, { createContext, useContext, useEffect, useLayoutEffect, useState } from "react";
 
 const ThemeContext = createContext(null);
@@ -47,9 +48,10 @@ export function useTheme() {
 }
 
 export function ThemeToggle() {
+  const { t } = useLanguage();
   const { dark, toggleTheme } = useTheme();
   return (
-    <button className="theme-toggle" type="button" aria-label="Dark mode" aria-pressed={dark} onClick={toggleTheme}>
+    <button className="theme-toggle" type="button" aria-label={t("Dark mode")} aria-pressed={dark} onClick={toggleTheme}>
       <svg viewBox="0 0 24 24" aria-hidden="true">
         {dark ? (
           <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4" /></>
