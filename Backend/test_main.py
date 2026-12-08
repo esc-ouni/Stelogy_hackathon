@@ -4,7 +4,7 @@ import unittest
 from datetime import UTC, datetime
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi import HTTPException
@@ -14,7 +14,10 @@ from fastapi.security import HTTPAuthorizationCredentials
 
 from app.main import (
     app,
+    as_generation_job_read,
+    ConnectionManager,
     create_form_email_invitation,
+    handle_generation_stream_event,
     health_check,
     is_valid_docx,
     migrate_sqlite_schema,
@@ -31,7 +34,7 @@ from app.form_storage import (
     submission_filter_expression,
 )
 from app.invitations import hash_invitation_token, hash_verification_code
-from app.models import Form, HRUser
+from app.models import Form, FormGenerationJob, HRUser
 from app.schemas import (
     EmailInvitationCreate,
     FormStorageSchema,
@@ -68,6 +71,86 @@ class BackendTests(unittest.TestCase):
         self.assertFalse(any("/api/employer" in route for route in routes))
         self.assertIn("/api/forms/{form_id}/email-invitations", routes)
         self.assertIn("/api/public/form-invitations/{token}/verify", routes)
+
+    def test_generation_saves_every_validated_draft_before_notifying_its_owner(self):
+        async def finish_generation():
+            engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+            session_factory = async_sessionmaker(engine, expire_on_commit=False)
+            manager = ConnectionManager()
+            owner_socket = AsyncMock()
+            other_socket = AsyncMock()
+            try:
+                async with engine.begin() as connection:
+                    await connection.run_sync(Base.metadata.create_all)
+                async with session_factory() as db:
+                    db.add(HRUser(id="owner", email="owner@example.com"))
+                    db.add(FormGenerationJob(
+                        id="job",
+                        owner_id="owner",
+                        source_filename="forms.docx",
+                        document_data=b"document",
+                        status="processing",
+                    ))
+                    await db.commit()
+                await manager.connect("owner", owner_socket)
+                await manager.connect("other", other_socket)
+                drafts = [
+                    {"title": "Demande de congé", "fields": []},
+                    {"title": "Remboursement de frais", "fields": []},
+                ]
+
+                async def check_saved_forms(notification):
+                    ids = notification["job"]["form_ids"]
+                    async with session_factory() as db:
+                        job = await db.get(FormGenerationJob, "job")
+                        self.assertEqual(job.status, "completed")
+                        self.assertIsNone(job.document_data)
+                        self.assertEqual(job.form_ids, ids)
+                        self.assertEqual(job.form_id, ids[0])
+                        saved_forms = [await db.get(Form, form_id) for form_id in ids]
+                    self.assertEqual(
+                        [form.title for form in saved_forms],
+                        [draft["title"] for draft in drafts],
+                    )
+                    self.assertTrue(all(form.status == "pending_review" for form in saved_forms))
+                    self.assertEqual(
+                        notification["forms"],
+                        [{"id": form.id, "title": form.title} for form in saved_forms],
+                    )
+
+                owner_socket.send_json.side_effect = check_saved_forms
+                with (
+                    patch("app.main.SessionLocal", session_factory),
+                    patch("app.main.websocket_manager", manager),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "invalid form drafts"):
+                        await handle_generation_stream_event(
+                            "job", "result", {"forms": [drafts[0], {"title": "Invalid"}]},
+                        )
+                    async with session_factory() as db:
+                        self.assertIsNone(await db.scalar(select(Form)))
+                    owner_socket.send_json.assert_not_awaited()
+
+                    self.assertTrue(await handle_generation_stream_event("job", "result", {"forms": drafts}))
+                    self.assertTrue(await handle_generation_stream_event("job", "result", {"forms": drafts}))
+                owner_socket.send_json.assert_awaited_once()
+                other_socket.send_json.assert_not_awaited()
+            finally:
+                await engine.dispose()
+
+        asyncio.run(finish_generation())
+
+    def test_legacy_generation_job_exposes_its_original_form_id(self):
+        job = FormGenerationJob(
+            id="job",
+            owner_id="owner",
+            source_filename="form.docx",
+            status="completed",
+            form_id="form",
+            created_at=datetime.now(UTC),
+            updated_at=datetime.now(UTC),
+        )
+        self.assertEqual(as_generation_job_read(job).form_ids, ["form"])
 
     def test_invitation_tokens_are_hashed_and_codes_use_a_server_secret(self):
         invitation_token = "one-time-link-token"
@@ -288,6 +371,7 @@ class BackendTests(unittest.TestCase):
         self.assertIn("clerk_user_id", user_columns)
         self.assertIn("document_data", job_columns)
         self.assertIn("model_id", job_columns)
+        self.assertIn("form_ids", job_columns)
         self.assertIn("invitation_id", submission_columns)
         self.assertIn("respondent_email", submission_columns)
 
