@@ -17,6 +17,7 @@ services:
       args:
         CLERK_ENVIRONMENT: production
         CLERK_ISSUER: ${CLERK_ISSUER:-}
+        VITE_CLERK_PUBLISHABLE_KEY: ${VITE_CLERK_PUBLISHABLE_KEY:-${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:-}}
         VITE_API_URL: ""
   backend:
     restart: unless-stopped
