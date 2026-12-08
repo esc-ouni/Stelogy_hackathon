@@ -2,8 +2,9 @@
 COMPOSE ?= docker compose
 # Keep Compose resources grouped under the repository name.
 COMPOSE_PROJECT_NAME ?= $(shell printf "%s" "$(notdir $(CURDIR))" | tr A-Z a-z | tr -cd "a-z0-9_-" | sed "s/^[-_]*//")
-DC = $(COMPOSE) --env-file Extra/.env -p $(COMPOSE_PROJECT_NAME) -f Extra/Compose.yaml
-PROD_DC = $(DC) -f Extra/Compose.prod.yaml
+DC = $(COMPOSE) --env-file Extra/.env -p $(COMPOSE_PROJECT_NAME) -f Extra/Compose.yaml -f Extra/Compose.dev.yaml
+PROD_COMPOSE_PROJECT_NAME ?= $(COMPOSE_PROJECT_NAME)-prod
+PROD_DC = env -u VITE_CLERK_PUBLISHABLE_KEY -u CLERK_SECRET_KEY -u CLERK_ISSUER $(COMPOSE) --env-file Extra/production/.env -p $(PROD_COMPOSE_PROJECT_NAME) -f Extra/Compose.yaml -f Extra/Compose.prod.yaml
 RH_FLOW_WEB_PORT ?= 8080
 
 .DEFAULT_GOAL := up
@@ -42,7 +43,9 @@ up:
 	@printf '%s\n' 'RH Flow  http://localhost:$(RH_FLOW_WEB_PORT)'
 
 prod-up:
-	$(PROD_DC) up --build -d
+	$(PROD_DC) build
+	$(PROD_DC) run --rm --no-deps -T backend python -m app.security
+	$(PROD_DC) up -d
 
 prod-logs:
 	$(PROD_DC) logs --tail=100 $(SERVICE)

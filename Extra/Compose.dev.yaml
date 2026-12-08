@@ -1,0 +1,11 @@
+services:
+  frontend:
+    ports:
+      - "127.0.0.1:${RH_FLOW_WEB_PORT:-8080}:80"
+  backend:
+    ports:
+      - "127.0.0.1:${RH_FLOW_API_PORT:-8000}:8000"
+  mailpit:
+    image: docker.io/axllent/mailpit:v1
+    ports:
+      - "127.0.0.1:8025:8025"
