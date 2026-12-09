@@ -15,17 +15,17 @@ services:
     restart: unless-stopped
     build:
       args:
+        CLERK_ENVIRONMENT: production
+        CLERK_ISSUER: ${CLERK_ISSUER:-}
+        VITE_CLERK_PUBLISHABLE_KEY: ${VITE_CLERK_PUBLISHABLE_KEY:-${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:-}}
         VITE_API_URL: ""
   backend:
     restart: unless-stopped
     environment:
+      CLERK_ENVIRONMENT: production
       PUBLIC_APP_URL: https://lesspapermoreimpact.com
       CLERK_AUTHORIZED_PARTIES: https://lesspapermoreimpact.com
   ai-service:
-    restart: unless-stopped
-  storage-ai-service:
-    restart: unless-stopped
-  pdf-generator:
     restart: unless-stopped
 volumes:
   caddy-data:

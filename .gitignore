@@ -1,6 +1,8 @@
 # Ignore plaintext environment files.
 .env
 /Extra/.env-tmp.*
+/Extra/production/.env
+/Extra/production/.env-tmp.*
 __pycache__/
 .venv/
 node_modules/

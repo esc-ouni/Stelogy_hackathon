@@ -1,0 +1,32 @@
+services:
+  frontend:
+    restart: unless-stopped
+    build:
+      args:
+        VITE_CLERK_PUBLISHABLE_KEY: ${VITE_CLERK_PUBLISHABLE_KEY:?Set your Clerk Development publishable key}
+        VITE_API_URL: ""
+    ports:
+      - "${SHOWCASE_BIND_ADDRESS:-127.0.0.1}:${SHOWCASE_WEB_PORT:-8180}:80"
+  backend:
+    restart: unless-stopped
+    environment:
+      CLERK_ENVIRONMENT: development
+      CLERK_ISSUER: ${CLERK_ISSUER:?Set your Clerk Development Frontend API URL}
+      CLERK_AUTHORIZED_PARTIES: ${SHOWCASE_ORIGIN:?Set SHOWCASE_ORIGIN to the browser URL}
+      PUBLIC_APP_URL: ${SHOWCASE_ORIGIN:?Set SHOWCASE_ORIGIN to the browser URL}
+      TEMPLATE_ADMIN_EMAILS: ""
+      FORM_VALIDATOR_EMAILS: ""
+      HR_MANAGER_EMAILS: ""
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_USERNAME: ""
+      SMTP_PASSWORD: ""
+      SMTP_FROM_EMAIL: rhflow@example.test
+      SMTP_USE_TLS: "false"
+  ai-service:
+    restart: unless-stopped
+  mailpit:
+    image: docker.io/axllent/mailpit:v1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SHOWCASE_MAIL_PORT:-8125}:8025"

@@ -1,30 +1,33 @@
-import { ClerkProvider } from "@clerk/react";
-import React from "react";
+import React, { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
-import { BrowserRouter } from "react-router-dom";
-import App from "./App.jsx";
+import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { ThemeProvider } from "./theme.jsx";
+import { LanguageProvider, useLanguage } from "./i18n.jsx";
 import "./styles.css";
 
-const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
-const root = ReactDOM.createRoot(document.getElementById("root"));
+const StaffApp = lazy(() => import("./StaffApp.jsx"));
+const SignaturePage = lazy(() => import("./SignaturePage.jsx"));
+const RequestInvitationPage = lazy(() => import("./RequestInvitationPage.jsx"));
 
-if (!publishableKey) {
-  root.render(
-    <main className="auth-page">
-      <section className="auth-panel" role="alert">
-        <h1>Clerk is not configured.</h1>
-        <p className="muted">Set VITE_CLERK_PUBLISHABLE_KEY in Frontend/.env, then restart Vite or rebuild the frontend.</p>
-      </section>
-    </main>,
-  );
-} else {
-  root.render(
-    <React.StrictMode>
-      <BrowserRouter>
-        <ClerkProvider publishableKey={publishableKey} afterSignOutUrl="/">
-          <App />
-        </ClerkProvider>
-      </BrowserRouter>
-    </React.StrictMode>,
-  );
+function LoadingPage() {
+  const { t } = useLanguage();
+  return <main className="page-content" role="status">{t("Loading…")}</main>;
 }
+
+ReactDOM.createRoot(document.getElementById("root")).render(
+  <React.StrictMode>
+    <LanguageProvider>
+      <ThemeProvider>
+        <BrowserRouter>
+          <Suspense fallback={<LoadingPage />}>
+            <Routes>
+              <Route path="/sign" element={<SignaturePage />} />
+              <Route path="/fill" element={<RequestInvitationPage />} />
+              <Route path="*" element={<StaffApp />} />
+            </Routes>
+          </Suspense>
+        </BrowserRouter>
+      </ThemeProvider>
+    </LanguageProvider>
+  </React.StrictMode>,
+);

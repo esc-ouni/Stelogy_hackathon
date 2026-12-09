@@ -8,8 +8,8 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@clerk/localizations": "^4.29.2",
     "@clerk/react": "^6.20.1",
-    "@tanstack/react-table": "^8.21.3",
     "react": "^19.1.4",
     "react-dom": "^19.1.4",
     "react-router-dom": "^7.18.7"
