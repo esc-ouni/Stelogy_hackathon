@@ -20,6 +20,7 @@ from fastapi import (
     Form as FormParam,
     HTTPException,
     Query,
+    Response,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
@@ -27,19 +28,25 @@ from fastapi import (
 )
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import ValidationError
-from sqlalchemy import inspect, select, text, update
+from sqlalchemy import inspect, or_, select, text, update
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased, defer
 
+from app.accounts import router as accounts_router
 from app.database import Base, SessionLocal, engine, get_db
 from app.form_storage import (
     create_form_response_table,
+    default_form_storage_schema,
     form_response_table,
     form_response_values,
+    migrate_form_response_tables,
     persist_form_response,
     submission_filter_expression,
     validate_form_storage_schema,
 )
+from app.form_visibility import form_entry_fields, visible_form_fields
 from app.models import (
     Form,
     FormGenerationJob,
@@ -47,14 +54,27 @@ from app.models import (
     FormSubmission,
     HRUser,
     Respondent,
+    SubmissionReview,
+    as_utc,
+    new_id,
 )
+from app.reviews import notify_reviewer, router as review_router
+from app.signatures import normalize_signature_png
 from app.schemas import (
     EmailInvitationCreate,
     EmailInvitationRead,
+    FormDraftUpdate,
     FormGenerationJobRead,
     GeneratedForms,
     InvitationCodeVerify,
     InvitationSessionRead,
+    InvitedResponseCompletion,
+    InvitedResponseDraft,
+    InvitedResponseReceipt,
+    MySubmissionRead,
+    PublishedFormRead,
+    PublishedFormSummary,
+    PublicFormField,
     PublicFormRead,
     PublicInvitationRead,
     FormRead,
@@ -63,16 +83,23 @@ from app.schemas import (
     SubmissionFilter,
     SubmissionCreate,
     SubmissionRead,
+    SubmissionStatusRead,
     UserRead,
 )
 from app.security import (
     bearer_scheme,
     get_clerk_hr_user,
     get_current_user,
+    is_admin,
+    require_admin,
+    require_forms_access,
+    require_workspace_access,
+    workspace_user_read,
 )
 from app.invitations import (
     EmailConfigurationError,
     EmailDeliveryError,
+    hash_invitation_draft,
     hash_invitation_token,
     hash_verification_code,
     new_invitation_token,
@@ -93,6 +120,7 @@ DOCX_MAIN_CONTENT_TYPE = (
 )
 MAX_DOCX_CONTENT_TYPES_SIZE = 1024 * 1024
 GENERATION_POLL_INTERVAL = 0.5
+GENERATION_PROGRESS_LIMIT = 20
 INVITATION_CODE_LIFETIME = timedelta(minutes=10)
 INVITATION_SESSION_LIFETIME = timedelta(minutes=30)
 INVITATION_CODE_RESEND_DELAY = timedelta(seconds=60)
@@ -107,11 +135,32 @@ def migrate_sqlite_schema(connection: Connection) -> None:
         columns = {column["name"] for column in inspector.get_columns("forms")}
         if "storage_schema" not in columns:
             connection.execute(text("ALTER TABLE forms ADD COLUMN storage_schema JSON"))
+        for column, sql_type in (
+            ("version", "INTEGER NOT NULL DEFAULT 1"),
+            ("draft_revision", "INTEGER NOT NULL DEFAULT 0"),
+            ("previous_version_id", "VARCHAR(36) REFERENCES forms(id)"),
+            ("reviewer_email", "VARCHAR(320)"),
+        ):
+            if column not in columns:
+                connection.execute(text(f"ALTER TABLE forms ADD COLUMN {column} {sql_type}"))
+        connection.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_forms_previous_version_id "
+                "ON forms (previous_version_id)"
+            )
+        )
 
     if "hr_users" in inspector.get_table_names():
         columns = {column["name"] for column in inspector.get_columns("hr_users")}
-        if "clerk_user_id" not in columns:
-            connection.execute(text("ALTER TABLE hr_users ADD COLUMN clerk_user_id VARCHAR(255)"))
+        for column, sql_type in (
+            ("clerk_user_id", "VARCHAR(255)"),
+            ("role", "VARCHAR(16) NOT NULL DEFAULT 'hr'"),
+            ("access_status", "VARCHAR(16) NOT NULL DEFAULT 'pending'"),
+            ("access_decided_at", "DATETIME"),
+            ("access_decided_by_id", "VARCHAR(36) REFERENCES hr_users(id)"),
+        ):
+            if column not in columns:
+                connection.execute(text(f"ALTER TABLE hr_users ADD COLUMN {column} {sql_type}"))
         connection.execute(
             text(
                 "CREATE UNIQUE INDEX IF NOT EXISTS ix_hr_users_clerk_user_id "
@@ -133,6 +182,8 @@ def migrate_sqlite_schema(connection: Connection) -> None:
             )
         if "form_ids" not in columns:
             connection.execute(text("ALTER TABLE form_generation_jobs ADD COLUMN form_ids JSON"))
+        if "progress_steps" not in columns:
+            connection.execute(text("ALTER TABLE form_generation_jobs ADD COLUMN progress_steps JSON"))
 
     if "form_submissions" in inspector.get_table_names():
         columns = {
@@ -146,6 +197,9 @@ def migrate_sqlite_schema(connection: Connection) -> None:
             ("respondent_email", "VARCHAR(320)"),
             ("respondent_first_name", "VARCHAR(100)"),
             ("respondent_last_name", "VARCHAR(100)"),
+            ("respondent_phone", "VARCHAR(40)"),
+            ("signature_image", "BLOB"),
+            ("respondent_user_id", "VARCHAR(36) REFERENCES hr_users(id)"),
         ):
             if column not in columns:
                 connection.execute(
@@ -158,10 +212,42 @@ def migrate_sqlite_schema(connection: Connection) -> None:
             )
         )
 
+    if "form_invitations" in inspector.get_table_names():
+        columns = {column["name"] for column in inspector.get_columns("form_invitations")}
+        for column, sql_type in (
+            ("invited_by_id", "VARCHAR(36) REFERENCES hr_users(id)"),
+            ("reviewer_email", "VARCHAR(320)"),
+            ("draft_hash", "VARCHAR(64)"),
+        ):
+            if column not in columns:
+                connection.execute(text(f"ALTER TABLE form_invitations ADD COLUMN {column} {sql_type}"))
+
+    if "submission_reviews" in inspector.get_table_names():
+        columns = {column["name"] for column in inspector.get_columns("submission_reviews")}
+        for column, sql_type in (
+            ("hr_status", "VARCHAR(24) NOT NULL DEFAULT 'pending'"),
+            ("af_status", "VARCHAR(24)"),
+            ("hr_decided_at", "DATETIME"),
+            ("af_decided_at", "DATETIME"),
+            ("af_decided_by_id", "VARCHAR(36) REFERENCES hr_users(id) ON DELETE SET NULL"),
+        ):
+            if column not in columns:
+                connection.execute(text(f"ALTER TABLE submission_reviews ADD COLUMN {column} {sql_type}"))
+        if "hr_status" not in columns:
+            connection.execute(text("""
+                UPDATE submission_reviews
+                SET hr_status = status, hr_decided_at = decided_at,
+                    af_status = CASE WHEN status = 'pending' THEN 'pending' END
+            """))
+
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    async with engine.begin() as connection:
+    async with SessionLocal.begin() as db:
+        connection = await db.connection()
+        if connection.dialect.name == "sqlite":
+            # Start a write transaction before inspecting or changing the schema.
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
         await connection.run_sync(Base.metadata.create_all)
         if connection.dialect.name == "sqlite":
             await connection.run_sync(migrate_sqlite_schema)
@@ -171,7 +257,7 @@ async def lifespan(application: FastAPI):
                     FormGenerationJob.status == "processing",
                     FormGenerationJob.document_data.is_not(None),
                 )
-                .values(status="queued")
+                .values(status="queued", progress_steps=None)
             )
             await connection.execute(
                 update(FormGenerationJob)
@@ -184,6 +270,7 @@ async def lifespan(application: FastAPI):
                     error="The source document is unavailable. Please upload it again.",
                 )
             )
+        await migrate_form_response_tables(db)
     worker_task = asyncio.create_task(generation_worker())
     try:
         yield
@@ -195,6 +282,8 @@ async def lifespan(application: FastAPI):
             await engine.dispose()
 
 app = FastAPI(title="RH Flow API", version="0.1.0", lifespan=lifespan)
+app.include_router(review_router)
+app.include_router(accounts_router)
 
 class ConnectionManager:
     def __init__(self) -> None:
@@ -224,16 +313,40 @@ class ConnectionManager:
 websocket_manager = ConnectionManager()
 
 
-def as_form_read(form: Form) -> FormRead:
+def draft_fields(form: Form) -> list[dict[str, Any]]:
+    return [
+        field if field.get("required_status") is not None
+        else {**field, "required_status": "undetermined", "required": False}
+        for field in form_entry_fields(form.title, form.form_fields)
+    ]
+
+
+def published_form_url(form: Form) -> str:
+    return f"/validforms/{form.id}"
+
+
+def as_form_read(form: Form, next_version: Form | None = None) -> FormRead:
+    superseded = next_version is not None and next_version.status == "approved"
     return FormRead(
         id=form.id,
         title=form.title,
         description=form.description,
-        fields=form.form_fields,
+        fields=draft_fields(form) if form.status == "pending_review" else form_entry_fields(form.title, form.form_fields),
         status=form.status,
         created_at=form.created_at,
         approved_at=form.approved_at,
         storage_schema=form.storage_schema,
+        published_url=published_form_url(form) if form.status == "approved" else None,
+        submission_url=(
+            app.url_path_for("submit_as_hr", form_id=form.id)
+            if form.status == "approved" and not superseded else None
+        ),
+        version=form.version,
+        draft_revision=form.draft_revision,
+        previous_version_id=form.previous_version_id,
+        next_version_id=next_version.id if next_version is not None else None,
+        superseded=superseded,
+        reviewer_email=form.reviewer_email,
     )
 
 
@@ -242,6 +355,7 @@ def as_generation_job_read(job: FormGenerationJob) -> FormGenerationJobRead:
         id=job.id,
         source_filename=job.source_filename,
         status=job.status,
+        progress_steps=job.progress_steps or [],
         form_id=job.form_id,
         form_ids=job.form_ids or ([job.form_id] if job.form_id else []),
         error=job.error,
@@ -257,15 +371,42 @@ async def get_owned_form(form_id: str, user: HRUser, db: AsyncSession) -> Form:
     return form
 
 
-def validate_submission(form: Form, responses: dict[str, Any]) -> None:
-    form_fields = form.form_fields
-    allowed_names = {field["name"] for field in form_fields}
+async def get_next_version(form: Form, db: AsyncSession) -> Form | None:
+    return await db.scalar(
+        select(Form).where(Form.previous_version_id == form.id, Form.owner_id == form.owner_id)
+    )
+
+
+async def require_current_form(form: Form, db: AsyncSession) -> None:
+    # Serialize new dossiers with publication, while existing invitations keep their version.
+    await db.execute(
+        update(Form).where(Form.id == form.id).values(status=Form.status)
+        .execution_options(synchronize_session=False)
+    )
+    next_version = await get_next_version(form, db)
+    if next_version is not None and next_version.status == "approved":
+        raise HTTPException(
+            status_code=409, detail="A newer version is published. Open it to start a new response."
+        )
+
+
+def validate_submission(form: Form, responses: dict[str, Any], *, verified_draft: bool = False) -> None:
+    entry_fields = form_entry_fields(form.title, form.form_fields)
+    allowed_names = {field["name"] for field in entry_fields}
     unknown_names = set(responses) - allowed_names
     if unknown_names:
         raise HTTPException(
             status_code=422,
             detail=f"Unknown form fields: {', '.join(sorted(unknown_names))}.",
         )
+
+    form_fields = visible_form_fields(entry_fields, responses)
+    inactive_names = set(responses) - {field["name"] for field in form_fields}
+    if inactive_names:
+        if not verified_draft or entry_fields is form.form_fields:
+            raise HTTPException(status_code=422, detail="Submit only fields that apply to the selected choices.")
+        # A verification code already issued for the original layout authenticates its full response.
+        form_fields = form.form_fields
 
     missing = [
         field["label"]
@@ -274,7 +415,7 @@ def validate_submission(form: Form, responses: dict[str, Any]) -> None:
         and (
             field["name"] not in responses
             or responses[field["name"]] is None
-            or responses[field["name"]] == ""
+            or (isinstance(responses[field["name"]], str) and not responses[field["name"]].strip())
             or responses[field["name"]] == []
             or responses[field["name"]] is False
         )
@@ -297,51 +438,23 @@ async def generate_form_storage_schema(form: Form) -> FormStorageSchema:
         "form": {
             "title": form.title,
             "description": form.description,
-            "fields": form.form_fields,
+            "fields": [PublicFormField.model_validate(field).model_dump(exclude={"visible_when"}) for field in form.form_fields],
         }
     }
     try:
-        async with httpx.AsyncClient(timeout=90.0) as client:
+        async with httpx.AsyncClient(timeout=12.0) as client:
             response = await client.post(
                 f"{STORAGE_AI_SERVICE_URL}/api/forms/schema/generate",
                 json=payload,
             )
-    except httpx.TimeoutException as exc:
-        raise HTTPException(
-            status_code=504,
-            detail="Timed out while the storage AI service generated the database schema.",
-        ) from exc
-    except httpx.RequestError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail="Could not reach the storage AI service to generate the database schema.",
-        ) from exc
-
-    if response.status_code == 503:
-        raise HTTPException(
-            status_code=503,
-            detail="AIHubMix is not configured in the storage AI service.",
-        )
-    if response.status_code != status.HTTP_200_OK:
-        logger.error(
-            "Storage AI service returned HTTP %s for form %s.",
-            response.status_code,
-            form.id,
-        )
-        raise HTTPException(
-            status_code=502,
-            detail="The storage AI service could not generate a database schema for this form.",
-        )
-
-    try:
+        response.raise_for_status()
         storage_schema = FormStorageSchema.model_validate(response.json())
         validate_form_storage_schema(form.form_fields, storage_schema)
-    except (ValueError, ValidationError) as exc:
-        logger.exception("Storage AI service returned an invalid schema for form %s.", form.id)
-        raise HTTPException(
-            status_code=502,
-            detail="The storage AI service returned a schema incompatible with this form.",
-        ) from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning(
+            "Using default storage schema for form %s after %s.", form.id, type(exc).__name__
+        )
+        return default_form_storage_schema(form.form_fields)
     return storage_schema
 
 
@@ -393,6 +506,22 @@ async def fail_generation_job(job_id: str, message: str) -> None:
     )
 
 
+async def record_generation_progress(db: AsyncSession, job: FormGenerationJob, message: str) -> None:
+    steps = [*(job.progress_steps or []), message]
+    job.progress_steps = steps[-GENERATION_PROGRESS_LIMIT:]
+    await db.commit()
+    await db.refresh(job, ["updated_at"])
+    await websocket_manager.notify(
+        job.owner_id,
+        {
+            "type": "progress",
+            "job_id": job.id,
+            "message": message,
+            "job": as_generation_job_read(job).model_dump(mode="json"),
+        },
+    )
+
+
 async def handle_generation_stream_event(
     job_id: str,
     event_type: str,
@@ -402,7 +531,7 @@ async def handle_generation_stream_event(
         return False
 
     async with SessionLocal() as db:
-        job = await db.get(FormGenerationJob, job_id)
+        job = await db.get(FormGenerationJob, job_id, options=[defer(FormGenerationJob.document_data)])
         if job is None:
             raise RuntimeError(f"Form-generation job {job_id} no longer exists.")
         if job.status in {"completed", "failed"}:
@@ -415,8 +544,10 @@ async def handle_generation_stream_event(
                 generated_forms = GeneratedForms.model_validate(batch).forms
             except ValidationError as exc:
                 raise RuntimeError("The AI service returned invalid form drafts.") from exc
+            await record_generation_progress(db, job, "Saving drafts for review.")
             forms = [
                 Form(
+                    id=new_id(),
                     owner_id=job.owner_id,
                     title=generated.title,
                     description=generated.description,
@@ -425,6 +556,9 @@ async def handle_generation_stream_event(
                 )
                 for generated in generated_forms
             ]
+            schemas = await asyncio.gather(*(generate_form_storage_schema(form) for form in forms))
+            for form, schema in zip(forms, schemas, strict=True):
+                form.storage_schema = schema.model_dump(mode="json")
             db.add_all(forms)
             await db.flush()
             job.status = "completed"
@@ -458,12 +592,12 @@ async def handle_generation_stream_event(
             await websocket_manager.notify(job.owner_id, notification)
             return True
 
-        notification: dict[str, object] = {"type": event_type, "job_id": job.id}
         if event_type == "diagnostic":
-            notification["data"] = payload
-        elif "message" in payload:
-            notification["message"] = payload["message"]
-        await websocket_manager.notify(job.owner_id, notification)
+            await websocket_manager.notify(job.owner_id, {"type": "diagnostic", "job_id": job.id, "data": payload})
+        else:
+            message = payload.get("message")
+            if isinstance(message, str) and message.strip():
+                await record_generation_progress(db, job, message.strip()[:200])
         return False
 
 
@@ -481,6 +615,7 @@ async def process_generation_job(
                     logger.error("Cannot process missing form-generation job %s.", job_id)
                     return
                 job.status = "processing"
+                job.progress_steps = ["Reading the DOCX."]
                 await db.commit()
                 await db.refresh(job)
                 owner_id = job.owner_id
@@ -498,6 +633,7 @@ async def process_generation_job(
                 async with client.stream(
                     "POST",
                     f"{AI_SERVICE_URL}/api/forms/generate/stream",
+                    headers={"X-Generation-Job-ID": job_id},
                     files={"file": (filename, document)},
                     data=data,
                 ) as response:
@@ -595,7 +731,7 @@ async def health_check() -> dict[str, str]:
 
 @app.get("/api/auth/me", response_model=UserRead)
 async def current_user(user: HRUser = Depends(get_current_user)) -> UserRead:
-    return UserRead.model_validate(user)
+    return workspace_user_read(user)
 
 
 
@@ -612,20 +748,18 @@ async def current_user(user: HRUser = Depends(get_current_user)) -> UserRead:
 
 @app.get("/api/ai/models")
 async def list_ai_models(
-    _user: HRUser = Depends(get_current_user),
+    _user: HRUser = Depends(require_admin),
 ) -> dict[str, object]:
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
             response = await client.get(f"{AI_SERVICE_URL}/api/models")
             response.raise_for_status()
     except httpx.TimeoutException as exc:
-        raise HTTPException(status_code=504, detail="Timed out while loading AIHubMix models.") from exc
+        raise HTTPException(status_code=504, detail="Timed out while loading generation models.") from exc
     except httpx.RequestError as exc:
         raise HTTPException(status_code=502, detail="Could not reach the AI service.") from exc
     except httpx.HTTPStatusError as exc:
-        if exc.response.status_code == 503:
-            raise HTTPException(status_code=503, detail="AIHubMix is not configured.") from exc
-        raise HTTPException(status_code=502, detail="AIHubMix could not list models.") from exc
+        raise HTTPException(status_code=502, detail="The AI service could not list generation models.") from exc
 
     try:
         result = response.json()
@@ -649,7 +783,7 @@ async def list_ai_models(
 async def enqueue_form_generation(
     file: UploadFile = File(...),
     model: str | None = FormParam(default=None, max_length=255),
-    user: HRUser = Depends(get_current_user),
+    user: HRUser = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> FormGenerationJobRead:
     filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
@@ -663,7 +797,7 @@ async def enqueue_form_generation(
         raise HTTPException(status_code=415, detail="Upload a valid .docx document.")
     model_id = model.strip() if model is not None else None
     if model is not None and not model_id:
-        raise HTTPException(status_code=422, detail="Select an AIHubMix model.")
+        raise HTTPException(status_code=422, detail="Select a generation model.")
 
     job_id = str(uuid.uuid4())
     job = FormGenerationJob(
@@ -687,7 +821,7 @@ async def enqueue_form_generation(
 
 @app.get("/api/form-generation-jobs", response_model=list[FormGenerationJobRead])
 async def list_generation_jobs(
-    user: HRUser = Depends(get_current_user),
+    user: HRUser = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> list[FormGenerationJobRead]:
     jobs = await db.scalars(
@@ -701,10 +835,10 @@ async def list_generation_jobs(
 @app.get("/api/form-generation-jobs/{job_id}", response_model=FormGenerationJobRead)
 async def read_generation_job(
     job_id: str,
-    user: HRUser = Depends(get_current_user),
+    user: HRUser = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> FormGenerationJobRead:
-    job = await db.get(FormGenerationJob, job_id)
+    job = await db.get(FormGenerationJob, job_id, options=[defer(FormGenerationJob.document_data)])
     if job is None or job.owner_id != user.id:
         raise HTTPException(status_code=404, detail="Generation job not found.")
     return as_generation_job_read(job)
@@ -722,6 +856,9 @@ async def form_generation_notifications(websocket: WebSocket) -> None:
         except HTTPException as exc:
             await websocket.close(code=4401 if exc.status_code in {401, 403, 409} else 1011)
             return
+        if not is_admin(user):
+            await websocket.close(code=4403)
+            return
 
     await websocket_manager.connect(user.id, websocket)
     try:
@@ -733,13 +870,92 @@ async def form_generation_notifications(websocket: WebSocket) -> None:
 
 @app.get("/api/forms", response_model=list[FormRead])
 async def list_forms(
-    user: HRUser = Depends(get_current_user),
+    user: HRUser = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> list[FormRead]:
-    forms = await db.scalars(
-        select(Form).where(Form.owner_id == user.id).order_by(Form.created_at.desc())
+    successor = aliased(Form)
+    versions = await db.execute(
+        select(Form, successor)
+        .outerjoin(
+            successor,
+            (successor.previous_version_id == Form.id) & (successor.owner_id == Form.owner_id),
+        )
+        .where(Form.owner_id == user.id)
+        .order_by(Form.created_at.desc())
     )
-    return [as_form_read(form) for form in forms]
+    return [as_form_read(form, next_version) for form, next_version in versions]
+
+
+@app.get("/api/validforms", response_model=list[PublishedFormSummary])
+async def list_published_forms(
+    _user: HRUser = Depends(require_forms_access),
+    db: AsyncSession = Depends(get_db),
+) -> list[PublishedFormSummary]:
+    successor = aliased(Form)
+    superseded = select(successor.id).where(
+        successor.previous_version_id == Form.id, successor.status == "approved"
+    ).exists()
+    forms = await db.scalars(
+        select(Form)
+        .where(Form.status == "approved", ~superseded)
+        .order_by(Form.approved_at.desc(), Form.created_at.desc())
+    )
+    return [
+        PublishedFormSummary(id=form.id, title=form.title, version=form.version, url=published_form_url(form))
+        for form in forms
+        if form.storage_schema is not None
+    ]
+
+
+@app.get("/api/validforms/{form_id}", response_model=PublishedFormRead)
+async def read_published_form(
+    form_id: str,
+    _user: HRUser = Depends(require_forms_access),
+    db: AsyncSession = Depends(get_db),
+) -> PublishedFormRead:
+    form = await db.get(Form, form_id)
+    if form is None or form.status != "approved" or form.storage_schema is None:
+        raise HTTPException(status_code=404, detail="Published form not found.")
+    while (successor := await get_next_version(form, db)) is not None and successor.status == "approved":
+        form = successor
+    return PublishedFormRead(
+        title=form.title,
+        description=form.description,
+        version=form.version,
+        fields=form_entry_fields(form.title, form.form_fields),
+        submission_url=app.url_path_for("submit_as_hr", form_id=form.id),
+        invitations_url=app.url_path_for("create_form_email_invitation", form_id=form.id),
+    )
+
+
+@app.get("/api/my-submissions", response_model=list[MySubmissionRead])
+async def list_my_submissions(
+    user: HRUser = Depends(require_workspace_access),
+    db: AsyncSession = Depends(get_db),
+) -> list[MySubmissionRead]:
+    rows = await db.execute(
+        select(FormSubmission, Form, SubmissionReview)
+        .join(Form, Form.id == FormSubmission.form_id)
+        .outerjoin(SubmissionReview, SubmissionReview.submission_id == FormSubmission.id)
+        .where(
+            FormSubmission.respondent_type == "hr",
+            (FormSubmission.respondent_user_id == user.id) | (
+                FormSubmission.respondent_user_id.is_(None)
+                & (FormSubmission.respondent_email == user.email)
+            ),
+        )
+        .order_by(FormSubmission.submitted_at.desc())
+    )
+    return [
+        MySubmissionRead(
+            id=submission.id,
+            form_title=form.title,
+            form_version=form.version,
+            submitted_at=submission.submitted_at,
+            review=review,
+        )
+        for submission, form, review in rows
+    ]
 
 
 
@@ -757,26 +973,170 @@ async def list_forms(
 @app.get("/api/forms/{form_id}", response_model=FormRead)
 async def read_form(
     form_id: str,
-    user: HRUser = Depends(get_current_user),
+    user: HRUser = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> FormRead:
-    return as_form_read(await get_owned_form(form_id, user, db))
+    form = await get_owned_form(form_id, user, db)
+    return as_form_read(form, await get_next_version(form, db))
+
+
+@app.post("/api/forms/{form_id}/revisions", response_model=FormRead)
+async def revise_form(
+    form_id: str,
+    user: HRUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> FormRead:
+    form = await get_owned_form(form_id, user, db)
+    if form.status != "approved":
+        raise HTTPException(status_code=409, detail="Publish this draft before creating a new version.")
+    existing = await get_next_version(form, db)
+    if existing is None:
+        fields = [
+            {
+                **field,
+                "required_status": field.get("required_status") or (
+                    "required" if field.get("required") else "optional"
+                ),
+            }
+            for field in form_entry_fields(form.title, form.form_fields)
+        ]
+        draft = Form(
+            owner_id=user.id,
+            title=form.title,
+            description=form.description,
+            form_fields=fields,
+            storage_schema=form.storage_schema,
+            reviewer_email=form.reviewer_email,
+            version=form.version + 1,
+            previous_version_id=form.id,
+        )
+        previous_id, owner_id = form.id, user.id
+        db.add(draft)
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            existing = await db.scalar(
+                select(Form).where(Form.previous_version_id == previous_id, Form.owner_id == owner_id)
+            )
+            if existing is None:
+                raise
+        else:
+            await db.refresh(draft)
+            return as_form_read(draft)
+    if existing.status != "pending_review":
+        raise HTTPException(status_code=409, detail="Create revisions from the latest published version.")
+    return as_form_read(existing)
+
+
+@app.put("/api/forms/{form_id}/draft", response_model=FormRead)
+async def update_form_draft(
+    form_id: str,
+    payload: FormDraftUpdate,
+    user: HRUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> FormRead:
+    form = await get_owned_form(form_id, user, db)
+    previous_fields = {field["name"]: field for field in form.form_fields}
+    fields = []
+    for field in payload.fields:
+        previous = previous_fields.get(field.name, {})
+        fields.append({
+            **field.model_dump(),
+            "required_status": field.required_status or "undetermined",
+            "required": field.required_status == "required",
+            "requirement_basis": previous.get("requirement_basis"),
+            "requirement_source": previous.get("requirement_source"),
+        })
+    storage_schema = form.storage_schema
+    if storage_schema is not None:
+        try:
+            validate_form_storage_schema(fields, FormStorageSchema.model_validate(storage_schema))
+        except ValueError:
+            storage_schema = None
+    saved = await db.execute(
+        update(Form)
+        .where(
+            Form.id == form_id,
+            Form.status == "pending_review",
+            Form.draft_revision == payload.draft_revision,
+        )
+        .values(
+            title=payload.title.strip(),
+            description=payload.description.strip(),
+            form_fields=fields,
+            storage_schema=storage_schema,
+            reviewer_email=payload.reviewer_email.lower() if payload.reviewer_email else None,
+            draft_revision=Form.draft_revision + 1,
+        )
+    )
+    if saved.rowcount != 1:
+        raise HTTPException(status_code=409, detail="This draft changed. Reload it before saving.")
+    await db.commit()
+    await db.refresh(form)
+    return as_form_read(form)
 
 
 @app.post("/api/forms/{form_id}/approve", response_model=FormRead)
 async def approve_form(
     form_id: str,
-    user: HRUser = Depends(get_current_user),
+    draft_revision: int | None = Query(default=None, ge=0),
+    user: HRUser = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> FormRead:
     form = await get_owned_form(form_id, user, db)
     if form.status != "pending_review":
         raise HTTPException(status_code=409, detail="This form has already been approved.")
-    storage_schema = await generate_form_storage_schema(form)
-    await create_form_response_table(db, form.id, storage_schema)
-    form.storage_schema = storage_schema.model_dump(mode="json")
-    form.status = "approved"
-    form.approved_at = datetime.now(UTC)
+    if draft_revision is not None and draft_revision != form.draft_revision:
+        raise HTTPException(status_code=409, detail="This draft changed. Reload it before publishing.")
+    fields = draft_fields(form)
+    if not fields:
+        raise HTTPException(status_code=422, detail="Add at least one field before publishing.")
+    undetermined = [field["label"] for field in fields if field["required_status"] == "undetermined"]
+    if undetermined:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Decide whether these fields are required: {', '.join(undetermined)}.",
+        )
+    if not form.reviewer_email:
+        raise HTTPException(status_code=422, detail="Choose a reviewer email before publishing.")
+    for field in fields:
+        options = field.get("options", [])
+        if (
+            (field["type"] in {"select", "radio"} and not options)
+            or any(not option.strip() for option in options)
+            or len(options) != len(set(options))
+        ):
+            raise HTTPException(
+                status_code=422, detail=f"Enter distinct, non-empty choices for {field['label']}."
+            )
+    storage_schema = (
+        FormStorageSchema.model_validate(form.storage_schema)
+        if form.storage_schema is not None
+        else await generate_form_storage_schema(form)
+    )
+    if form.previous_version_id is not None:
+        # Acquire the same write lock as submissions and invitations to the previous version.
+        await db.execute(
+            update(Form).where(Form.id == form.previous_version_id).values(status=Form.status)
+            .execution_options(synchronize_session=False)
+        )
+    approval = await db.execute(
+        update(Form)
+        .where(
+            Form.id == form_id,
+            Form.status == "pending_review",
+            Form.draft_revision == form.draft_revision,
+        )
+        .values(
+            storage_schema=storage_schema.model_dump(mode="json"),
+            status="approved",
+            approved_at=datetime.now(UTC),
+        )
+    )
+    if approval.rowcount != 1:
+        raise HTTPException(status_code=409, detail="This draft changed. Reload it before publishing.")
+    await create_form_response_table(db, form_id, storage_schema)
     await db.commit()
     await db.refresh(form)
     return as_form_read(form)
@@ -785,19 +1145,48 @@ async def approve_form(
 def as_email_invitation_read(
     invitation: FormInvitation,
     respondent: Respondent,
+    submission: FormSubmission | None = None,
+    review: SubmissionReview | None = None,
 ) -> EmailInvitationRead:
     return EmailInvitationRead(
         id=invitation.id,
         recipient_email=respondent.email,
-        first_name=respondent.first_name,
-        last_name=respondent.last_name,
+        first_name=submission.respondent_first_name if submission is not None else None,
+        last_name=submission.respondent_last_name if submission is not None else None,
         status=invitation.status,
         created_at=invitation.created_at,
+        review_submission_id=review.submission_id if review is not None else None,
     )
 
 
-def as_utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
+def as_submission_read(submission: FormSubmission, review: SubmissionReview | None) -> SubmissionRead:
+    return SubmissionRead(
+        id=submission.id,
+        respondent_type=submission.respondent_type,
+        responses=submission.response_data,
+        submitted_at=submission.submitted_at,
+        respondent_email=submission.respondent_email,
+        respondent_first_name=submission.respondent_first_name,
+        respondent_last_name=submission.respondent_last_name,
+        review=review,
+    )
+
+
+async def finish_submission(
+    db: AsyncSession, form: Form, submission: FormSubmission, reviewer_email: str | None,
+) -> SubmissionRead:
+    await db.flush()
+    await persist_form_response(db, form, submission)
+    review = SubmissionReview(
+        submission_id=submission.id,
+        reviewer_email=reviewer_email.strip().lower() if reviewer_email else "",
+        af_status="pending",
+    )
+    db.add(review)
+    await db.commit()
+    if review.reviewer_email:
+        await notify_reviewer(db, review)
+    return as_submission_read(submission, review)
 
 
 async def get_public_invitation(token: str, db: AsyncSession) -> FormInvitation:
@@ -805,6 +1194,7 @@ async def get_public_invitation(token: str, db: AsyncSession) -> FormInvitation:
         select(FormInvitation).where(
             FormInvitation.token_hash == hash_invitation_token(token)
         )
+        .execution_options(populate_existing=True)
     )
     if invitation is None:
         raise HTTPException(status_code=404, detail="Invitation not found.")
@@ -839,19 +1229,29 @@ async def require_invitation_session(
 )
 async def list_form_email_invitations(
     form_id: str,
-    user: HRUser = Depends(get_current_user),
+    user: HRUser = Depends(require_forms_access),
     db: AsyncSession = Depends(get_db),
 ) -> list[EmailInvitationRead]:
-    await get_owned_form(form_id, user, db)
-    invitations = await db.execute(
-        select(FormInvitation, Respondent)
+    form = await db.get(Form, form_id)
+    if form is None or (form.status != "approved" and form.owner_id != user.id):
+        raise HTTPException(status_code=404, detail="Form not found.")
+    query = (
+        select(FormInvitation, Respondent, FormSubmission, SubmissionReview)
         .join(Respondent, Respondent.id == FormInvitation.respondent_id)
+        .outerjoin(FormSubmission, FormSubmission.invitation_id == FormInvitation.id)
+        .outerjoin(SubmissionReview, (
+            (SubmissionReview.submission_id == FormSubmission.id)
+            & (SubmissionReview.reviewer_email == user.email.lower())
+        ))
         .where(FormInvitation.form_id == form_id)
         .order_by(FormInvitation.created_at.desc())
     )
+    if not (is_admin(user) and form.owner_id == user.id):
+        query = query.where(FormInvitation.invited_by_id == user.id)
+    invitations = await db.execute(query)
     return [
-        as_email_invitation_read(invitation, respondent)
-        for invitation, respondent in invitations
+        as_email_invitation_read(invitation, respondent, submission, review)
+        for invitation, respondent, submission, review in invitations
     ]
 
 
@@ -863,12 +1263,15 @@ async def list_form_email_invitations(
 async def create_form_email_invitation(
     form_id: str,
     payload: EmailInvitationCreate,
-    user: HRUser = Depends(get_current_user),
+    user: HRUser = Depends(require_forms_access),
     db: AsyncSession = Depends(get_db),
 ) -> EmailInvitationRead:
-    form = await get_owned_form(form_id, user, db)
-    if form.status != "approved":
-        raise HTTPException(status_code=409, detail="Approve this form before inviting recipients.")
+    if is_admin(user):
+        raise HTTPException(status_code=403, detail="Only approved HR accounts can email form invitations.")
+    form = await db.get(Form, form_id)
+    if form is None or form.status != "approved" or form.storage_schema is None:
+        raise HTTPException(status_code=404, detail="Published form not found.")
+    await require_current_form(form, db)
     try:
         hash_verification_code(new_verification_code())
     except EmailConfigurationError as exc:
@@ -878,7 +1281,6 @@ async def create_form_email_invitation(
     respondent = await db.scalar(
         select(Respondent).where(Respondent.email == email)
     )
-    is_new_respondent = respondent is None
     if respondent is None:
         respondent = Respondent(email=email)
         db.add(respondent)
@@ -897,6 +1299,8 @@ async def create_form_email_invitation(
         form_id=form.id,
         respondent_id=respondent.id,
         token_hash=hash_invitation_token(raw_token),
+        invited_by_id=user.id,
+        reviewer_email=user.email,
         status="sent",
     )
     db.add(invitation)
@@ -908,17 +1312,13 @@ async def create_form_email_invitation(
         raise
 
     try:
-        await asyncio.to_thread(send_form_invitation, email, form.title, raw_token)
+        await send_form_invitation(email, form.title, raw_token)
     except EmailConfigurationError as exc:
         await db.delete(invitation)
-        if is_new_respondent:
-            await db.delete(respondent)
         await db.commit()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except EmailDeliveryError as exc:
         await db.delete(invitation)
-        if is_new_respondent:
-            await db.delete(respondent)
         await db.commit()
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return as_email_invitation_read(invitation, respondent)
@@ -930,6 +1330,7 @@ async def create_form_email_invitation(
 )
 async def read_public_invitation(
     token: str,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> PublicInvitationRead:
     invitation = await get_public_invitation(token, db)
@@ -940,17 +1341,39 @@ async def read_public_invitation(
     email = respondent.email
     local, separator, domain = email.partition("@")
     hint = f"{local[:1]}{'*' * max(2, len(local) - 1)}@{domain}" if separator else "your email"
-    return PublicInvitationRead(form_title=form.title, recipient_hint=hint)
+    response.headers["Cache-Control"] = "no-store"
+    return PublicInvitationRead(
+        form_title=form.title,
+        recipient_hint=hint,
+        verify_after_fill=invitation.invited_by_id is not None,
+        submitted=invitation.status == "submitted",
+    )
+
+
+@app.get("/api/public/form-invitations/{token}/blank-form", response_model=PublicFormRead)
+async def read_blank_invited_form(
+    token: str, response: Response, db: AsyncSession = Depends(get_db)
+) -> PublicFormRead:
+    invitation = await get_public_invitation(token, db)
+    if invitation.invited_by_id is None or invitation.status == "submitted":
+        raise HTTPException(status_code=404, detail="This invitation does not have a blank form.")
+    form = await db.get(Form, invitation.form_id)
+    if form is None or form.status != "approved":
+        raise HTTPException(status_code=404, detail="Form not found.")
+    response.headers["Cache-Control"] = "no-store"
+    return PublicFormRead(
+        title=form.title, description=form.description, fields=form_entry_fields(form.title, form.form_fields),
+        submission_url=app.url_path_for("complete_invited_response", token=token),
+    )
 
 
 @app.post("/api/public/form-invitations/{token}/request-code")
 async def request_invitation_code(
     token: str,
     db: AsyncSession = Depends(get_db),
+    draft: InvitedResponseDraft | None = None,
 ) -> dict[str, str]:
     invitation = await get_public_invitation(token, db)
-    if invitation.status == "submitted":
-        raise HTTPException(status_code=409, detail="This form has already been submitted.")
     now = datetime.now(UTC)
     if (
         invitation.code_requested_at is not None
@@ -961,20 +1384,92 @@ async def request_invitation_code(
     form = await db.get(Form, invitation.form_id)
     if respondent is None or form is None:
         raise HTTPException(status_code=404, detail="Invitation not found.")
+    after_fill = invitation.invited_by_id is not None and invitation.status != "submitted"
+    if after_fill and draft is None:
+        raise HTTPException(status_code=422, detail="Fill in the form before requesting a code.")
+    draft_hash = None
     code = new_verification_code()
     try:
         code_hash = hash_verification_code(code)
-        await asyncio.to_thread(send_verification_code, respondent.email, form.title, code)
+        if after_fill:
+            validate_submission(form, draft.responses)
+            normalize_signature_png(draft.signature_png)
+            draft_hash = hash_invitation_draft(invitation.id, draft.model_dump(exclude_none=True))
     except EmailConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except EmailDeliveryError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    invitation.code_hash = code_hash
-    invitation.code_expires_at = now + INVITATION_CODE_LIFETIME
-    invitation.code_requested_at = now
-    invitation.code_attempts = 0
+
+    previous_status = invitation.status
+    requested = await db.execute(
+        update(FormInvitation)
+        .where(
+            FormInvitation.id == invitation.id,
+            FormInvitation.status == previous_status,
+            or_(
+                FormInvitation.code_requested_at.is_(None),
+                FormInvitation.code_requested_at <= now - INVITATION_CODE_RESEND_DELAY,
+            ),
+        )
+        .values(
+            status="in_progress" if after_fill else previous_status,
+            draft_hash=draft_hash,
+            code_hash=code_hash,
+            code_expires_at=now + INVITATION_CODE_LIFETIME,
+            code_requested_at=now,
+            code_attempts=0,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if requested.rowcount != 1:
+        raise HTTPException(status_code=429, detail="Wait before requesting another verification code.")
     await db.commit()
+    try:
+        await send_verification_code(respondent.email, form.title, code)
+    except (EmailConfigurationError, EmailDeliveryError) as exc:
+        await db.execute(
+            update(FormInvitation)
+            .where(FormInvitation.id == invitation.id, FormInvitation.code_hash == code_hash)
+            .values(
+                status=previous_status, draft_hash=None, code_hash=None,
+                code_expires_at=None, code_requested_at=None,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=503 if isinstance(exc, EmailConfigurationError) else 502, detail=str(exc)
+        ) from exc
     return {"status": "code_sent"}
+
+
+def usable_invitation_code(invitation: FormInvitation, now: datetime):
+    return (
+        FormInvitation.id == invitation.id,
+        FormInvitation.code_hash == invitation.code_hash,
+        FormInvitation.code_expires_at > now,
+        FormInvitation.code_attempts < MAX_INVITATION_CODE_ATTEMPTS,
+        FormInvitation.status == invitation.status,
+    )
+
+
+async def check_invitation_code(
+    invitation: FormInvitation, code: str, now: datetime, db: AsyncSession
+) -> None:
+    if (
+        invitation.code_hash is None
+        or invitation.code_expires_at is None
+        or as_utc(invitation.code_expires_at) <= now
+        or invitation.code_attempts >= MAX_INVITATION_CODE_ATTEMPTS
+    ):
+        raise HTTPException(status_code=410, detail="Request a new verification code.")
+    if not hmac.compare_digest(invitation.code_hash, hash_verification_code(code)):
+        await db.execute(
+            update(FormInvitation)
+            .where(*usable_invitation_code(invitation, now))
+            .values(code_attempts=FormInvitation.code_attempts + 1)
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
+        raise HTTPException(status_code=401, detail="The verification code is incorrect.")
 
 
 @app.post(
@@ -987,36 +1482,34 @@ async def verify_invitation_code(
     db: AsyncSession = Depends(get_db),
 ) -> InvitationSessionRead:
     invitation = await get_public_invitation(token, db)
-    if invitation.status == "submitted":
-        raise HTTPException(status_code=409, detail="This form has already been submitted.")
     now = datetime.now(UTC)
-    if (
-        invitation.code_hash is None
-        or invitation.code_expires_at is None
-        or as_utc(invitation.code_expires_at) <= now
-        or invitation.code_attempts >= MAX_INVITATION_CODE_ATTEMPTS
-    ):
-        raise HTTPException(status_code=410, detail="Request a new verification code.")
-    submitted_hash = hash_verification_code(payload.code)
-    if not hmac.compare_digest(invitation.code_hash, submitted_hash):
-        invitation.code_attempts += 1
-        await db.commit()
-        raise HTTPException(status_code=401, detail="The verification code is incorrect.")
+    if invitation.invited_by_id is not None and invitation.status != "submitted":
+        raise HTTPException(status_code=409, detail="Enter the code to submit the completed form.")
+    await check_invitation_code(invitation, payload.code, now, db)
 
     respondent = await db.get(Respondent, invitation.respondent_id)
     if respondent is None:
         raise HTTPException(status_code=404, detail="Recipient profile not found.")
     session_token = new_invitation_token()
-    invitation.session_token_hash = hash_invitation_token(session_token)
-    invitation.session_expires_at = now + INVITATION_SESSION_LIFETIME
-    invitation.code_hash = None
-    invitation.code_expires_at = None
-    invitation.code_attempts = 0
-    invitation.status = "in_progress"
+    submitted = invitation.status == "submitted"
+    verified = await db.execute(
+        update(FormInvitation)
+        .where(*usable_invitation_code(invitation, now))
+        .values(
+            status="submitted" if submitted else "in_progress",
+            session_token_hash=hash_invitation_token(session_token),
+            session_expires_at=now + INVITATION_SESSION_LIFETIME,
+            code_hash=None, code_expires_at=None, code_attempts=0,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if verified.rowcount != 1:
+        raise HTTPException(status_code=409, detail="This verification code has changed or already been used.")
     await db.commit()
     return InvitationSessionRead(
         session_token=session_token,
         profile_required=not (respondent.first_name and respondent.last_name),
+        submitted=submitted,
     )
 
 
@@ -1041,7 +1534,8 @@ async def read_invited_form(
     return PublicFormRead(
         title=form.title,
         description=form.description,
-        fields=form.form_fields,
+        fields=form_entry_fields(form.title, form.form_fields),
+        submission_url=app.url_path_for("submit_invited_form", token=token),
     )
 
 
@@ -1062,6 +1556,93 @@ async def update_invited_respondent_profile(
     return {"status": "profile_saved"}
 
 
+@app.get(
+    "/api/public/form-invitations/{token}/submission-status",
+    response_model=SubmissionStatusRead,
+)
+async def read_invited_submission_status(
+    token: str,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> SubmissionStatusRead:
+    invitation = await get_public_invitation(token, db)
+    await require_invitation_session(invitation, credentials, db)
+    row = (
+        await db.execute(
+            select(FormSubmission, SubmissionReview)
+            .outerjoin(SubmissionReview, SubmissionReview.submission_id == FormSubmission.id)
+            .where(FormSubmission.invitation_id == invitation.id)
+        )
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="No response has been submitted.")
+    submission, review = row
+    return SubmissionStatusRead(submitted_at=submission.submitted_at, review=review)
+
+
+@app.post(
+    "/api/public/form-invitations/{token}/complete",
+    response_model=InvitedResponseReceipt,
+    status_code=status.HTTP_201_CREATED,
+)
+async def complete_invited_response(
+    token: str,
+    payload: InvitedResponseCompletion,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> InvitedResponseReceipt:
+    invitation = await get_public_invitation(token, db)
+    if invitation.status == "submitted":
+        raise HTTPException(status_code=409, detail="This form has already been submitted.")
+    if invitation.invited_by_id is None or invitation.draft_hash is None:
+        raise HTTPException(status_code=409, detail="Fill in the form and request a verification code.")
+    now = datetime.now(UTC)
+    await check_invitation_code(invitation, payload.code, now, db)
+    draft = payload.draft
+    draft_hash = hash_invitation_draft(invitation.id, draft.model_dump(exclude_none=True))
+    if not hmac.compare_digest(invitation.draft_hash, draft_hash):
+        raise HTTPException(status_code=409, detail="The response changed. Request a new code for these answers.")
+    form = await db.get(Form, invitation.form_id)
+    respondent = await db.get(Respondent, invitation.respondent_id)
+    if form is None or form.status != "approved" or respondent is None:
+        raise HTTPException(status_code=404, detail="This form is unavailable.")
+    validate_submission(form, draft.responses, verified_draft=True)
+    signature_image = normalize_signature_png(draft.signature_png)
+    session_token = new_invitation_token()
+    completed = await db.execute(
+        update(FormInvitation)
+        .where(*usable_invitation_code(invitation, now), FormInvitation.draft_hash == draft_hash)
+        .values(
+            status="submitted", draft_hash=None, code_hash=None, code_expires_at=None,
+            code_attempts=0, session_token_hash=hash_invitation_token(session_token),
+            session_expires_at=now + INVITATION_SESSION_LIFETIME,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if completed.rowcount != 1:
+        raise HTTPException(status_code=409, detail="The verification code changed or was already used.")
+    respondent.first_name = draft.first_name
+    respondent.last_name = draft.last_name
+    submission = FormSubmission(
+        form_id=form.id,
+        respondent_type="employer",
+        invitation_id=invitation.id,
+        respondent_email=respondent.email,
+        respondent_first_name=draft.first_name,
+        respondent_last_name=draft.last_name,
+        respondent_phone=draft.phone,
+        signature_image=signature_image,
+        response_data=draft.responses,
+    )
+    db.add(submission)
+    saved = await finish_submission(db, form, submission, invitation.reviewer_email or form.reviewer_email)
+    response.headers["Cache-Control"] = "no-store"
+    return InvitedResponseReceipt(
+        submission_id=saved.id, submitted_at=saved.submitted_at,
+        review=saved.review, session_token=session_token,
+    )
+
+
 @app.post(
     "/api/public/form-invitations/{token}/submissions",
     response_model=SubmissionRead,
@@ -1074,6 +1655,8 @@ async def submit_invited_form(
     db: AsyncSession = Depends(get_db),
 ) -> SubmissionRead:
     invitation = await get_public_invitation(token, db)
+    if invitation.invited_by_id is not None:
+        raise HTTPException(status_code=409, detail="Use the verification code to submit this invitation.")
     respondent = await require_invitation_session(invitation, credentials, db)
     if invitation.status == "submitted":
         raise HTTPException(status_code=409, detail="This form has already been submitted.")
@@ -1088,60 +1671,44 @@ async def submit_invited_form(
         respondent_email=respondent.email,
         respondent_first_name=respondent.first_name,
         respondent_last_name=respondent.last_name,
+        signature_image=normalize_signature_png(payload.signature_png),
         response_data=payload.responses,
     )
     db.add(submission)
-    await db.flush()
-    await persist_form_response(db, form, submission)
     invitation.status = "submitted"
-    await db.commit()
-    await db.refresh(submission)
-    return SubmissionRead(
-        id=submission.id,
-        respondent_type="employer",
-        responses=submission.response_data,
-        submitted_at=submission.submitted_at,
-        respondent_email=respondent.email,
-        respondent_first_name=respondent.first_name,
-        respondent_last_name=respondent.last_name,
-    )
+    return await finish_submission(db, form, submission, form.reviewer_email)
 
 
 @app.post("/api/forms/{form_id}/submissions/hr", response_model=SubmissionRead, status_code=201)
 async def submit_as_hr(
     form_id: str,
     payload: SubmissionCreate,
-    user: HRUser = Depends(get_current_user),
+    user: HRUser = Depends(require_forms_access),
     db: AsyncSession = Depends(get_db),
 ) -> SubmissionRead:
-    form = await get_owned_form(form_id, user, db)
-    if form.status != "approved":
-        raise HTTPException(status_code=409, detail="Approve this form before filling it.")
+    form = await db.get(Form, form_id)
+    if form is None or form.status != "approved" or form.storage_schema is None:
+        raise HTTPException(status_code=404, detail="Published form not found.")
+    await require_current_form(form, db)
     validate_submission(form, payload.responses)
 
     submission = FormSubmission(
         form_id=form.id,
         respondent_type="hr",
+        respondent_user_id=user.id,
+        respondent_email=user.email,
+        signature_image=normalize_signature_png(payload.signature_png),
         response_data=payload.responses,
     )
     db.add(submission)
-    await db.flush()
-    await persist_form_response(db, form, submission)
-    await db.commit()
-    await db.refresh(submission)
-    return SubmissionRead(
-        id=submission.id,
-        respondent_type=submission.respondent_type,
-        responses=submission.response_data,
-        submitted_at=submission.submitted_at,
-    )
+    return await finish_submission(db, form, submission, form.reviewer_email)
 
 
 @app.get("/api/forms/{form_id}/submissions", response_model=list[SubmissionRead])
 async def list_submissions(
     form_id: str,
     filters: str | None = Query(default=None, max_length=8192),
-    user: HRUser = Depends(get_current_user),
+    user: HRUser = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> list[SubmissionRead]:
     form = await get_owned_form(form_id, user, db)
@@ -1163,7 +1730,7 @@ async def list_submissions(
         if form.storage_schema is None:
             raise HTTPException(
                 status_code=409,
-                detail="Filtering is available only for forms approved after typed storage was enabled.",
+                detail="Approve this form before filtering responses.",
             )
         storage_schema = FormStorageSchema.model_validate(form.storage_schema)
         validate_form_storage_schema(form.form_fields, storage_schema)
@@ -1188,25 +1755,15 @@ async def list_submissions(
         matching_ids = select(table.c.submission_id).where(*expressions)
         submission_ids_query = submission_ids_query.where(FormSubmission.id.in_(matching_ids))
 
-    rows = await db.scalars(
-        select(FormSubmission)
+    rows = await db.execute(
+        select(FormSubmission, SubmissionReview)
+        .outerjoin(SubmissionReview, SubmissionReview.submission_id == FormSubmission.id)
         .where(
             FormSubmission.id.in_(submission_ids_query),
         )
         .order_by(FormSubmission.submitted_at.desc())
     )
-    return [
-        SubmissionRead(
-            id=submission.id,
-            respondent_type=submission.respondent_type,
-            responses=submission.response_data,
-            submitted_at=submission.submitted_at,
-            respondent_email=submission.respondent_email,
-            respondent_first_name=submission.respondent_first_name,
-            respondent_last_name=submission.respondent_last_name,
-        )
-        for submission in rows
-    ]
+    return [as_submission_read(submission, review) for submission, review in rows]
 
 
 

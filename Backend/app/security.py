@@ -14,10 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models import HRUser
+from app.schemas import UserRead
 
 bearer_scheme = HTTPBearer(auto_error=False)
 CLERK_ISSUER = os.getenv("CLERK_ISSUER", "").strip().rstrip("/")
 CLERK_SECRET_KEY = os.getenv("CLERK_SECRET_KEY", "").strip()
+ADMIN_EMAILS = {email.strip().lower() for email in os.getenv("ADMIN_EMAILS", "").split(",") if email.strip()}
 CLERK_AUTHORIZED_PARTIES = {
     party.strip()
     for party in os.getenv(
@@ -150,7 +152,7 @@ async def _get_verified_clerk_email(clerk_user_id: str) -> str:
 
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail="A verified primary email address is required for an HR account.",
+        detail="A verified primary email address is required for a workspace account.",
     )
 
 
@@ -159,6 +161,8 @@ async def get_clerk_hr_user(token: str, db: AsyncSession) -> HRUser:
     clerk_user_id = payload["sub"]
     user = await db.scalar(select(HRUser).where(HRUser.clerk_user_id == clerk_user_id))
     if user is not None:
+        if is_admin(user) and await _get_verified_clerk_email(clerk_user_id) != user.email.strip().lower():
+            raise HTTPException(status_code=403, detail="Use the configured verified administrator email.")
         return user
 
     email = await _get_verified_clerk_email(clerk_user_id)
@@ -199,3 +203,40 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return await get_clerk_hr_user(credentials.credentials, db)
+
+
+def is_admin(user: HRUser) -> bool:
+    return user.email.strip().lower() in ADMIN_EMAILS
+
+
+def workspace_role(user: HRUser) -> str:
+    return "admin" if is_admin(user) else user.role or "hr"
+
+
+def workspace_user_read(user: HRUser) -> UserRead:
+    admin = is_admin(user)
+    return UserRead(
+        id=user.id,
+        email=user.email,
+        created_at=user.created_at,
+        role=workspace_role(user),
+        access_status="approved" if admin else user.access_status,
+    )
+
+
+async def require_admin(user: HRUser = Depends(get_current_user)) -> HRUser:
+    if not is_admin(user):
+        raise HTTPException(status_code=403, detail="Administrator access is required.")
+    return user
+
+
+async def require_workspace_access(user: HRUser = Depends(get_current_user)) -> HRUser:
+    if not is_admin(user) and user.access_status != "approved":
+        raise HTTPException(status_code=403, detail="An administrator must approve your workspace account.")
+    return user
+
+
+async def require_forms_access(user: HRUser = Depends(require_workspace_access)) -> HRUser:
+    if workspace_role(user) == "af":
+        raise HTTPException(status_code=403, detail="This workspace action requires HR or administrator access.")
+    return user

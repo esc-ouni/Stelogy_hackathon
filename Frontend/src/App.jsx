@@ -1,17 +1,27 @@
-import { SignIn, SignUp, UserButton, useAuth, useUser } from "@clerk/react";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import { SignIn, SignUp, UserButton, useAuth } from "@clerk/react";
+import React, { useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   Link,
   Navigate,
   Route,
   Routes,
+  useLocation,
   useNavigate,
   useParams,
 } from "react-router-dom";
+import TemplateEditor from "./components/TemplateEditor.jsx";
+import GenerationProvider, { ACTIVE_GENERATION_JOB, GenerationContext } from "./components/GenerationProvider.jsx";
+import FormSubmissionsPage from "./components/FormSubmissionsPage.jsx";
+import SubmissionReviewsPage, { reviewLabels } from "./components/SubmissionReviewsPage.jsx";
+import ApprovalSteps from "./components/ApprovalSteps.jsx";
+import { AdminAccountsPage, CopyPublishedFormLink, MySubmissionsPage, PublishedFormPage, ValidFormsPage } from "./components/WorkspaceAccessPages.jsx";
+import FormInvitations from "./components/FormInvitations.jsx";
+import VerifyInvitedResponse from "./components/VerifyInvitedResponse.jsx";
+import SignatureField from "./components/SignatureField.jsx";
 
-const API_URL = import.meta.env.VITE_API_URL || window.location.origin;
+const API_URL = (import.meta.env.VITE_API_URL || window.location.origin).replace(/\/+$/, "");
 
-async function apiRequest(path, { token, ...options } = {}) {
+async function apiRequest(path, { token, responseType, ...options } = {}) {
   const headers = new Headers(options.headers || {});
   const accessToken = typeof token === "function" ? await token() : token;
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
@@ -20,12 +30,13 @@ async function apiRequest(path, { token, ...options } = {}) {
   }
 
   const response = await fetch(`${API_URL}${path}`, { ...options, headers });
+  if (response.ok && responseType === "blob") return response.blob();
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
     const detail = Array.isArray(result.detail)
       ? result.detail.map((item) => item.msg).join("; ")
       : result.detail;
-    throw new Error(detail || "The request could not be completed.");
+    throw Object.assign(new Error(detail || "The request could not be completed."), { status: response.status });
   }
   return result;
 }
@@ -39,21 +50,27 @@ function Brand({ compact = false }) {
   );
 }
 
-function AuthPage({ mode }) {
-  const isSignIn = mode === "sign-in";
+function AuthPage({ mode, returnTo }) {
+  const isAdminLogin = mode === "admin";
+  const isSignIn = mode !== "sign-up";
+  const redirect = isAdminLogin
+    ? { forceRedirectUrl: "/admin" }
+    : returnTo ? { forceRedirectUrl: returnTo } : { fallbackRedirectUrl: "/dashboard" };
+  const suffix = returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : "";
   return (
     <main className="auth-page">
       <section className="auth-panel">
         <Brand />
         <div className="auth-content">
           <span className="eyebrow">HR WORKSPACE</span>
-          <h1>{isSignIn ? "Make paperwork work for you." : "Create your HR account."}</h1>
-          <p className="muted">Manage form reviews and record HR responses.</p>
+          <h1>{isAdminLogin ? "Administrator sign-in" : isSignIn ? "Make paperwork work for you." : "Create your HR account."}</h1>
+          <p className="muted">{isAdminLogin ? "Use your verified administrator email." : "Manage form reviews and record HR responses."}</p>
           <div className="clerk-auth">
             {isSignIn
-              ? <SignIn routing="path" path="/sign-in" signUpUrl="/sign-up" fallbackRedirectUrl="/dashboard" />
-              : <SignUp routing="path" path="/sign-up" signInUrl="/sign-in" fallbackRedirectUrl="/dashboard" />}
+              ? <SignIn routing="path" path={isAdminLogin ? "/admin/login" : "/sign-in"} signUpUrl={isAdminLogin ? undefined : `/sign-up${suffix}`} {...redirect} />
+              : <SignUp routing="path" path="/sign-up" signInUrl={`/sign-in${suffix}`} {...redirect} />}
           </div>
+          {isAdminLogin ? <Link className="back-link" to="/sign-in">HR sign-in</Link> : <Link className="back-link" to="/admin/login">Administrator sign-in</Link>}
         </div>
         <span className="auth-copyright">© 2026 Formcraft</span>
       </section>
@@ -79,22 +96,30 @@ function AuthPage({ mode }) {
   );
 }
 
-function AppShell({ children, email }) {
+function AppShell({ children, account }) {
+  const { email, role } = account;
+  const isAF = role === "af";
+  const workspaceName = isAF ? "Administratif et Financier" : "HR workspace";
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <Brand />
         <div className="workspace-switcher">
           <span className="workspace-avatar">{(email?.[0] || "H").toUpperCase()}</span>
-          <span className="workspace-name"><strong>HR workspace</strong><small>{email}</small></span>
+          <span className="workspace-name"><strong>{role === "admin" ? "Administrator" : workspaceName}</strong><small>{email}</small></span>
         </div>
         <span className="nav-heading">WORKSPACE</span>
         <nav className="side-nav" aria-label="Main navigation">
-          <Link className="nav-link" to="/dashboard"><span className="nav-icon">▦</span> Forms</Link>
-          <Link className="nav-link" to="/generate"><span className="nav-icon">＋</span> Create a form</Link>
+          {role === "admin" && <>
+            <Link className="nav-link" to="/admin"><span className="nav-icon">♙</span> Workspace accounts</Link>
+            <Link className="nav-link" to="/dashboard"><span className="nav-icon">▦</span> Manage forms</Link>
+            <Link className="nav-link" to="/generate"><span className="nav-icon">＋</span> Create a form</Link>
+          </>}
+          {!isAF && <Link className="nav-link" to="/validforms"><span className="nav-icon">▤</span> Valid forms</Link>}
+          <Link className="nav-link" to="/reviews"><span className="nav-icon">✓</span> Submission reviews</Link>
+          <Link className="nav-link" to="/my-submissions"><span className="nav-icon">◷</span> My responses</Link>
         </nav>
         <div className="sidebar-bottom">
-          <div className="help-card"><span className="help-icon">?</span><strong>Secure workspace</strong><span>Forms are private to your account</span></div>
           <div className="profile-button">
             <UserButton />
             <span className="profile-copy"><strong>{email}</strong><small>Manage account</small></span>
@@ -103,7 +128,7 @@ function AppShell({ children, email }) {
       </aside>
       <main className="main-panel">
         <header className="topbar">
-          <div className="breadcrumb"><span>HR workspace</span><span className="breadcrumb-divider">/</span><strong>Forms</strong></div>
+          <div className="breadcrumb"><span>{workspaceName}</span><span className="breadcrumb-divider">/</span><strong>{isAF ? "Reviews" : "Forms"}</strong></div>
           <div className="topbar-right"><span className="top-avatar">{(email?.[0] || "H").toUpperCase()}</span></div>
         </header>
         {children}
@@ -135,7 +160,7 @@ function Dashboard({ token }) {
   }, [token]);
 
   const pendingCount = forms.filter((form) => form.status === "pending_review").length;
-  const approvedCount = forms.length - pendingCount;
+  const approvedCount = forms.filter((form) => form.status === "approved" && !form.superseded).length;
 
   return (
     <div className="page-content dashboard-page">
@@ -162,8 +187,8 @@ function Dashboard({ token }) {
             {forms.map((form) => (
               <Link className="form-list-item" to={`/forms/${form.id}`} key={form.id}>
                 <span className="form-list-icon">▤</span>
-                <span className="form-list-copy"><strong>{form.title}</strong><small>{form.fields.length} fields · Created {new Date(form.created_at).toLocaleDateString()}</small></span>
-                <span className={`status-pill ${form.status}`}>{form.status === "approved" ? "Approved" : "Needs review"}</span>
+                <span className="form-list-copy"><strong>{form.title}</strong><small>Version {form.version} · {form.fields.length} fields · Created {new Date(form.created_at).toLocaleDateString()}</small></span>
+                <span className={`status-pill ${form.superseded ? "superseded" : form.status}`}>{form.superseded ? "Superseded" : form.status === "approved" ? "Published" : "Needs review"}</span>
                 <span className="form-list-arrow">→</span>
               </Link>
             ))}
@@ -188,27 +213,17 @@ function Dashboard({ token }) {
 }
 
 function GeneratePage({ token }) {
+  const { busy: isSubmitting, startGeneration } = useContext(GenerationContext);
   const fileInput = useRef(null);
   const [file, setFile] = useState(null);
   const [dragging, setDragging] = useState(false);
-  const [status, setStatus] = useState("");
   const [error, setError] = useState("");
-  const [aiModels, setAiModels] = useState([]);
+  const [modelOptions, setModelOptions] = useState({ models: [], default_model: "" });
+  const { models: aiModels, default_model: defaultModel } = modelOptions;
   const [selectedModel, setSelectedModel] = useState("");
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelsError, setModelsError] = useState("");
   const [modelLoadAttempt, setModelLoadAttempt] = useState(0);
-  const [job, setJob] = useState(() => {
-    const jobId = sessionStorage.getItem("active-generation-job-id");
-    return jobId ? { id: jobId, status: "queued" } : null;
-  });
-  const [isSubmitting, setIsSubmitting] = useState(
-    () => Boolean(sessionStorage.getItem("active-generation-job-id")),
-  );
-  const [activity, setActivity] = useState([]);
-  const [streamedOutput, setStreamedOutput] = useState("");
-  const [diagnostics, setDiagnostics] = useState([]);
-  const [completedForm, setCompletedForm] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -216,25 +231,22 @@ function GeneratePage({ token }) {
     setModelsError("");
     apiRequest("/api/ai/models", { token })
       .then((result) => {
-        if (!Array.isArray(result.models) || result.models.some((model) => typeof model !== "string" || !model)) {
+        if (
+          !Array.isArray(result.models)
+          || result.models.some((model) => typeof model !== "string" || !model)
+          || !result.models.includes(result.default_model)
+        ) {
           throw new Error("AI service returned an invalid model list.");
         }
-        if (!result.models.length) {
-          throw new Error("No AIHubMix models are currently available.");
-        }
         if (!active) return;
-        setAiModels(result.models);
+        setModelOptions(result);
         setSelectedModel((current) => (
-          result.models.includes(current)
-            ? current
-            : result.models.includes(result.default_model)
-              ? result.default_model
-              : result.models[0]
+          result.models.includes(current) ? current : result.default_model
         ));
       })
       .catch((requestError) => {
         if (active) {
-          setAiModels([]);
+          setModelOptions({ models: [], default_model: "" });
           setSelectedModel("");
           setModelsError(requestError.message);
         }
@@ -248,13 +260,6 @@ function GeneratePage({ token }) {
   function chooseFile(candidate) {
     if (isSubmitting) return;
     setError("");
-    setStatus("");
-    setJob(null);
-    setActivity([]);
-    setStreamedOutput("");
-    setDiagnostics([]);
-    setCompletedForm(null);
-    sessionStorage.removeItem("active-generation-job-id");
     if (candidate && !candidate.name.toLowerCase().endsWith(".docx")) {
       setFile(null);
       setError("Please choose a DOCX file.");
@@ -268,146 +273,11 @@ function GeneratePage({ token }) {
     setFile(candidate || null);
   }
 
-  async function handleGenerate() {
-    if (!file || isSubmitting) return;
+  function handleGenerate() {
+    if (!file || !selectedModel || isSubmitting) return;
     setError("");
-    setActivity([]);
-    setStreamedOutput("");
-    setDiagnostics([]);
-    setCompletedForm(null);
-    setIsSubmitting(true);
-    setStatus("Uploading document to the generation queue…");
-    const body = new FormData();
-    body.append("file", file);
-    body.append("model", selectedModel);
-    try {
-      const newJob = await apiRequest("/api/forms/generate", {
-        token,
-        method: "POST",
-        body,
-      });
-      setJob(newJob);
-      setActivity(["Document accepted and queued."]);
-      if (newJob.status === "failed") {
-        setError(newJob.error || "The generation job could not be queued.");
-        setStatus("");
-        setIsSubmitting(false);
-        return;
-      }
-      sessionStorage.setItem("active-generation-job-id", newJob.id);
-      setStatus("Generation queued. You will be notified when it is complete.");
-    } catch (requestError) {
-      setError(requestError.message);
-      setStatus("");
-      setIsSubmitting(false);
-    }
+    void startGeneration(file, selectedModel);
   }
-
-  useEffect(() => {
-    if (!job?.id || ["completed", "failed"].includes(job.status)) return undefined;
-    let active = true;
-    let terminal = false;
-    let socket;
-    let retryTimer;
-
-    async function applyJobUpdate(updatedJob, form) {
-      if (!active || terminal || updatedJob?.id !== job.id) return;
-      setJob(updatedJob);
-      if (updatedJob.status === "processing") {
-        setStatus("Generating your form…");
-        return;
-      }
-      if (updatedJob.status === "queued") {
-        setStatus("Generation queued. You will be notified when it is complete.");
-        return;
-      }
-      if (updatedJob.status === "failed") {
-        terminal = true;
-        sessionStorage.removeItem("active-generation-job-id");
-        setError(updatedJob.error || "Form generation failed.");
-        setStatus("");
-        setIsSubmitting(false);
-        socket?.close();
-        return;
-      }
-      if (updatedJob.status === "completed") {
-        terminal = true;
-        sessionStorage.removeItem("active-generation-job-id");
-        setStatus("Form generated and saved. Review it before approval.");
-        setIsSubmitting(false);
-        socket?.close();
-        if (form) {
-          setCompletedForm(form);
-        } else if (updatedJob.form_id) {
-          try {
-            setCompletedForm(await apiRequest(`/api/forms/${updatedJob.form_id}`, { token }));
-          } catch (requestError) {
-            setError(requestError.message);
-          }
-        }
-      }
-    }
-
-    async function refreshJob() {
-      try {
-        const currentJob = await apiRequest(`/api/form-generation-jobs/${job.id}`, { token });
-        await applyJobUpdate(currentJob);
-      } catch (requestError) {
-        if (active) setError(requestError.message);
-      }
-    }
-
-    async function connect() {
-      if (!active || terminal) return;
-      try {
-        const socketToken = typeof token === "function" ? await token() : token;
-        if (!active || terminal) return;
-        const socketUrl = `${API_URL.replace(/^http/, "ws").replace(/\/$/, "")}/api/ws/form-generation?token=${encodeURIComponent(socketToken)}`;
-        socket = new WebSocket(socketUrl);
-      } catch (requestError) {
-        if (active) {
-          setError(requestError.message);
-          retryTimer = setTimeout(connect, 2000);
-        }
-        return;
-      }
-      socket.onopen = () => { void refreshJob(); };
-      socket.onmessage = (event) => {
-        let message;
-        try {
-          message = JSON.parse(event.data);
-        } catch {
-          setError("Received an invalid job notification.");
-          return;
-        }
-        if (message.job_id && message.job_id !== job.id) return;
-        if (message.type === "job_update") {
-          void applyJobUpdate(message.job, message.form);
-        } else if (message.type === "progress") {
-          setActivity((current) => [...current, message.message]);
-          setStatus(message.message);
-        } else if (message.type === "output_delta") {
-          setStreamedOutput((current) => current + message.text);
-        } else if (message.type === "diagnostic") {
-          setDiagnostics((current) => [...current, message.data]);
-        }
-      };
-      socket.onerror = () => socket.close();
-      socket.onclose = () => {
-        if (active && !terminal) {
-          setStatus("Reconnecting to generation notifications…");
-          retryTimer = setTimeout(() => { void connect(); }, 2000);
-        }
-      };
-    }
-
-    void connect();
-    return () => {
-      active = false;
-      clearTimeout(retryTimer);
-      socket?.close();
-    };
-  }, [job?.id, token]);
 
   return (
     <div className="page-content generate-page">
@@ -416,7 +286,7 @@ function GeneratePage({ token }) {
       <section className="upload-card">
         <div className="upload-card-heading"><div><h2>Upload your document</h2><p className="muted">Choose a DOCX form to convert into interactive fields.</p></div><span className="file-format">.DOCX</span></div>
         <div className="model-selector">
-          <label htmlFor="ai-model">AIHubMix model</label>
+          <label htmlFor="ai-model">Generation model</label>
           <select
             id="ai-model"
             value={selectedModel}
@@ -424,7 +294,9 @@ function GeneratePage({ token }) {
             onChange={(event) => setSelectedModel(event.target.value)}
           >
             {aiModels.length
-              ? aiModels.map((model) => <option value={model} key={model}>{model}</option>)
+              ? aiModels.map((model) => (
+                <option value={model} key={model}>{model}{model === defaultModel ? " (default)" : ""}</option>
+              ))
               : <option value="">No model available</option>}
           </select>
           {modelsLoading && <small>Loading available models…</small>}
@@ -453,43 +325,58 @@ function GeneratePage({ token }) {
           {file ? <><strong>{file.name}</strong><span>{(file.size / 1024 / 1024).toFixed(2)} MB · Ready to upload</span><button type="button" className="text-button change-file" onClick={() => fileInput.current?.click()}>Choose a different file</button></> : <><strong>Drop your document here</strong><span>or <button type="button" className="inline-button" onClick={() => fileInput.current?.click()}>browse files</button> from your computer</span><small>DOCX files only · Max 20 MB</small></>}
         </div>
         {error && <div className="message message-error" role="alert">{error}</div>}
-        {status && <div className="message message-info" role="status">{status}</div>}
-        <div className="upload-footer"><span><span className="info-icon">i</span> Generated forms are private to your HR account.</span><button className="button button-primary" disabled={!file || !selectedModel || modelsLoading || isSubmitting} onClick={handleGenerate}>{isSubmitting ? "Queued…" : "Generate draft"} <span>✳</span></button></div>
+        <div className="upload-footer"><span><span className="info-icon">i</span> Generated forms are private to your HR account.</span><button className="button button-primary" disabled={!file || !selectedModel || modelsLoading || isSubmitting} onClick={handleGenerate}>Generate draft <span>✳</span></button></div>
       </section>
-      {(job || activity.length > 0 || streamedOutput || completedForm) && (
-        <section className="generated-preview stream-preview">
-          <div className="generated-preview-heading"><div><span className="eyebrow">LIVE GENERATION</span><h2>{completedForm ? completedForm.title : "Building your form"}</h2><p>Progress updates and generated form content stream here. Private model reasoning is not shown.</p></div></div>
-          <ol className="stream-activity">{activity.map((message, index) => <li key={`${message}-${index}`}>{message}</li>)}</ol>
-          {streamedOutput && <pre className="stream-output" aria-label="Generated form output">{streamedOutput}</pre>}
-          {diagnostics.length > 0 && <details className="stream-diagnostics" open={Boolean(error)}><summary>Provider stream diagnostics ({diagnostics.length})</summary><pre>{diagnostics.map((entry) => JSON.stringify(entry, null, 2)).join("\n")}</pre></details>}
-          {completedForm && <Link className="button button-primary" to={`/forms/${completedForm.id}`}>Review saved draft <span>→</span></Link>}
-        </section>
-      )}
     </div>
   );
 }
 
-function FormEntry({ fields, onSubmit, submitLabel }) {
+function readFormValue(field, formData) {
+  if (field.type === "checkbox") {
+    return field.options?.length ? formData.getAll(field.name) : formData.has(field.name);
+  }
+  return formData.get(field.name) || "";
+}
+
+function FormEntry({ fields, onSubmit, submitLabel, children }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [signature, setSignature] = useState(null);
+  const [signatureLoading, setSignatureLoading] = useState(false);
+  const [choices, setChoices] = useState({});
+  const branchControllers = new Set(fields.map((field) => field.visible_when?.field).filter(Boolean));
+  const visibleNames = new Set();
+  for (const field of fields) {
+    const rule = field.visible_when;
+    if (rule) {
+      const answer = choices[rule.field];
+      const selected = Array.isArray(answer) ? answer : [answer === true ? "true" : answer];
+      if (!visibleNames.has(rule.field) || !rule.values.some((value) => selected.includes(value))) continue;
+    }
+    visibleNames.add(field.name);
+  }
+
+  function updateChoice(event) {
+    const name = event.target.name;
+    if (!branchControllers.has(name)) return;
+    const field = fields.find((field) => field.name === name);
+    if (!field) return;
+    const value = readFormValue(field, new FormData(event.currentTarget));
+    setChoices((current) => ({ ...current, [name]: value }));
+  }
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (!onSubmit || busy || signatureLoading) return;
     setBusy(true);
     setError("");
     const formData = new FormData(event.currentTarget);
     const responses = {};
     for (const field of fields) {
-      if (field.type === "checkbox" && field.options?.length) {
-        responses[field.name] = formData.getAll(field.name);
-      } else if (field.type === "checkbox") {
-        responses[field.name] = formData.has(field.name);
-      } else {
-        responses[field.name] = formData.get(field.name) || "";
-      }
+      if (visibleNames.has(field.name)) responses[field.name] = readFormValue(field, formData);
     }
     try {
-      await onSubmit(responses);
+      await onSubmit({ responses, signature_png: signature || undefined });
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -497,7 +384,7 @@ function FormEntry({ fields, onSubmit, submitLabel }) {
     }
   }
 
-  function renderControl(field) {
+  function renderControl(field, controlsBranch) {
     if (field.type === "textarea") {
       return <textarea id={field.name} name={field.name} placeholder={field.placeholder || ""} rows={3} required={field.required} />;
     }
@@ -509,216 +396,116 @@ function FormEntry({ fields, onSubmit, submitLabel }) {
         </select>
       );
     }
-    if (field.type === "checkbox" && field.options?.length) {
-      return <div className="preview-options">{field.options.map((option) => <label key={option}><input type="checkbox" name={field.name} value={option} /> {option}</label>)}</div>;
-    }
-    if (field.type === "radio") {
-      return <div className="preview-options">{(field.options || []).map((option) => <label key={option}><input type="radio" name={field.name} value={option} required={field.required} /> {option}</label>)}</div>;
+    if (field.type === "radio" || (field.type === "checkbox" && field.options?.length)) {
+      return (
+        <div className={`preview-options${controlsBranch ? " preview-branch-options" : ""}`} role={field.type === "radio" ? "radiogroup" : "group"} aria-labelledby={`${field.name}-label`}>
+          {(field.options || []).map((option) => (
+            <label key={option} className={controlsBranch ? "preview-branch-option" : undefined}>
+              <input type={field.type} name={field.name} value={option} required={field.type === "radio" && field.required} /> {option}
+            </label>
+          ))}
+        </div>
+      );
     }
     if (field.type === "checkbox") {
       return <label className="preview-checkbox"><input id={field.name} name={field.name} type="checkbox" value="true" required={field.required} /> Yes</label>;
     }
     const inputType = field.type === "phone" ? "tel" : field.type;
-    return <input id={field.name} name={field.name} type={inputType} placeholder={field.placeholder || ""} required={field.required} />;
+    return <input id={field.name} name={field.name} type={inputType} step={inputType === "number" ? "any" : undefined} placeholder={field.placeholder || ""} required={field.required} />;
   }
 
   return (
-    <form className="preview-form" onSubmit={handleSubmit}>
-      {fields.map((field) => (
-        <div className="preview-field" key={field.name}>
-          <label htmlFor={field.name}>{field.label}{field.required && <span className="required-mark"> *</span>}</label>
-          {renderControl(field)}
-        </div>
-      ))}
+    <form className="preview-form" onSubmit={handleSubmit} onChange={updateChoice}>
+      {children}
+      {fields.map((field) => {
+        const hidden = !visibleNames.has(field.name);
+        const controlsBranch = branchControllers.has(field.name);
+        const options = field.options || [];
+        const inlineToggle = controlsBranch && field.type === "checkbox" && (!options.length || (options.length === 1 && options[0] === field.label));
+        const hasOptionGroup = field.type === "radio" || (field.type === "checkbox" && options.length > 0);
+        const label = <>{field.label}{field.required && <span className="required-mark"> *</span>}</>;
+        return (
+          <fieldset className="preview-field" key={field.name} hidden={hidden} disabled={hidden}>
+            {inlineToggle ? (
+              <label className="preview-branch-option">
+                <input type="checkbox" name={field.name} value={options[0] || "true"} required={field.required} /> {label}
+              </label>
+            ) : (
+              <>
+                {hasOptionGroup ? <span id={`${field.name}-label`} className="preview-option-label">{label}</span> : <label htmlFor={field.name}>{label}</label>}
+                {renderControl(field, controlsBranch)}
+              </>
+            )}
+          </fieldset>
+        );
+      })}
+      {onSubmit && <SignatureField hasSignature={Boolean(signature)} onChange={setSignature} disabled={busy} loading={signatureLoading} onLoadingChange={setSignatureLoading} />}
       {error && <div className="message message-error" role="alert">{error}</div>}
-      <button type="submit" className="button button-primary" disabled={busy}>{busy ? "Saving…" : submitLabel}</button>
+      {submitLabel && <button type="submit" className="button button-primary" disabled={busy || signatureLoading}>{busy ? "Saving…" : submitLabel}</button>}
     </form>
   );
 }
 
-function submissionsUrl(formId, filters) {
-  if (!filters.length) return `/api/forms/${formId}/submissions`;
-  return `/api/forms/${formId}/submissions?filters=${encodeURIComponent(JSON.stringify(filters))}`;
-}
-
-function buildSubmissionFilters(form, values) {
-  if (!form.storage_schema) return [];
-  return form.storage_schema.fields.flatMap((storageField) => {
-    const formField = form.fields.find((field) => field.name === storageField.name);
-    const value = values[storageField.name] || {};
-    if (formField?.type === "select" || formField?.type === "radio") {
-      return value.value ? [{
-        field: storageField.name,
-        operator: "eq",
-        value: value.value,
-      }] : [];
-    }
-    if (storageField.storage_type === "text_array") {
-      return value.value ? [{
-        field: storageField.name,
-        operator: "contains",
-        value: [value.value],
-      }] : [];
-    }
-    if (storageField.storage_type === "number") {
-      const filters = [];
-      if (value.min !== undefined && value.min !== "") {
-        const minimum = Number(value.min);
-        if (Number.isFinite(minimum)) {
-          filters.push({ field: storageField.name, operator: "gte", value: minimum });
-        }
-      }
-      if (value.max !== undefined && value.max !== "") {
-        const maximum = Number(value.max);
-        if (Number.isFinite(maximum)) {
-          filters.push({ field: storageField.name, operator: "lte", value: maximum });
-        }
-      }
-      return filters;
-    }
-    if (storageField.storage_type === "date") {
-      const filters = [];
-      if (value.from) filters.push({ field: storageField.name, operator: "gte", value: value.from });
-      if (value.to) filters.push({ field: storageField.name, operator: "lte", value: value.to });
-      return filters;
-    }
-    if (storageField.storage_type === "boolean") {
-      return value.value === "true" || value.value === "false"
-        ? [{ field: storageField.name, operator: "eq", value: value.value === "true" }]
-        : [];
-    }
-    return value.value?.trim()
-      ? [{
-        field: storageField.name,
-        operator: "contains",
-        value: value.value.trim(),
-      }]
-      : [];
-  });
-}
-
 function FormDetailPage({ token }) {
   const { formId } = useParams();
+  return <FormDetail key={formId} formId={formId} token={token} />;
+}
+
+function FormDetail({ formId, token }) {
+  const navigate = useNavigate();
   const [form, setForm] = useState(null);
-  const [submissions, setSubmissions] = useState([]);
-  const [emailInvitations, setEmailInvitations] = useState([]);
-  const [recipientEmail, setRecipientEmail] = useState("");
-  const [filterValues, setFilterValues] = useState({});
-  const [appliedFilters, setAppliedFilters] = useState([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [filtersBusy, setFiltersBusy] = useState(false);
-
-  async function loadForm(filters = appliedFilters) {
-    const [formResult, submissionResult, invitationResult] = await Promise.all([
-      apiRequest(`/api/forms/${formId}`, { token }),
-      apiRequest(submissionsUrl(formId, filters), { token }),
-      apiRequest(`/api/forms/${formId}/email-invitations`, { token }),
-    ]);
-    setForm(formResult);
-    setSubmissions(submissionResult);
-    setEmailInvitations(invitationResult);
-  }
-
-  function updateFilterValue(name, key, value) {
-    setFilterValues((current) => ({
-      ...current,
-      [name]: { ...current[name], [key]: value },
-    }));
-  }
-
-  async function applySubmissionFilters(event) {
-    event.preventDefault();
-    const nextFilters = buildSubmissionFilters(form, filterValues);
-    setFiltersBusy(true);
-    setError("");
-    try {
-      const result = await apiRequest(submissionsUrl(formId, nextFilters), { token });
-      setSubmissions(result);
-      setAppliedFilters(nextFilters);
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setFiltersBusy(false);
-    }
-  }
-
-  async function clearSubmissionFilters() {
-    setFilterValues({});
-    setFiltersBusy(true);
-    setError("");
-    try {
-      const result = await apiRequest(submissionsUrl(formId, []), { token });
-      setSubmissions(result);
-      setAppliedFilters([]);
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setFiltersBusy(false);
-    }
-  }
 
   useEffect(() => {
     let active = true;
-    setFilterValues({});
-    setAppliedFilters([]);
-    Promise.all([
-      apiRequest(`/api/forms/${formId}`, { token }),
-      apiRequest(`/api/forms/${formId}/submissions`, { token }),
-      apiRequest(`/api/forms/${formId}/email-invitations`, { token }),
-    ]).then(([formResult, submissionResult, invitationResult]) => {
-      if (active) {
-        setForm(formResult);
-        setSubmissions(submissionResult);
-        setEmailInvitations(invitationResult);
-      }
-    }).catch((requestError) => { if (active) setError(requestError.message); });
+    setForm(null);
+    setNotice("");
+    setError("");
+    apiRequest(`/api/forms/${formId}`, { token })
+      .then((formResult) => { if (active) setForm(formResult); })
+      .catch((requestError) => { if (active) setError(requestError.message); });
     return () => { active = false; };
   }, [formId, token]);
 
-  async function approveForm() {
-    setBusy(true);
-    setError("");
-    try {
-      const updated = await apiRequest(`/api/forms/${formId}/approve`, { token, method: "POST" });
-      setForm(updated);
-      setNotice("Form approved. You can now submit an HR response or invite recipients.");
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setBusy(false);
-    }
+  function saveDraft(payload) {
+    return apiRequest(`/api/forms/${formId}/draft`, {
+      token,
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
   }
 
-  async function submitAsHR(responses) {
-    await apiRequest(`/api/forms/${formId}/submissions/hr`, {
+  async function publishDraft(revision) {
+    const updated = await apiRequest(`/api/forms/${formId}/approve?draft_revision=${revision}`, {
       token,
       method: "POST",
-      body: JSON.stringify({ responses }),
     });
-    await loadForm();
-    setNotice("Your HR response has been saved.");
+    setForm(updated);
+    setNotice(`Version ${updated.version} published. Approved HR users can now open it and email private invitations.`);
   }
 
-  async function sendInvitation(event) {
-    event.preventDefault();
+  async function createRevision() {
     setBusy(true);
     setError("");
     try {
-      await apiRequest(`/api/forms/${formId}/email-invitations`, {
-        token,
-        method: "POST",
-        body: JSON.stringify({ email: recipientEmail }),
-      });
-      setRecipientEmail("");
-      setNotice("Invitation email sent. The recipient must verify a code sent to that email.");
-      await loadForm();
+      const draft = await apiRequest(`/api/forms/${formId}/revisions`, { token, method: "POST" });
+      navigate(`/forms/${draft.id}`);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
       setBusy(false);
     }
+  }
+
+  async function submitAsHR(payload) {
+    const submission = await apiRequest(form.submission_url, {
+      token,
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    setNotice(submission.review?.af_status ? "Your response is awaiting HR and AF approval." : "Your HR response has been saved.");
   }
 
   if (error && !form) return <div className="page-content"><div className="message message-error" role="alert">{error}</div><Link to="/dashboard" className="text-button">Back to forms</Link></div>;
@@ -728,145 +515,48 @@ function FormDetailPage({ token }) {
     <div className="page-content generate-page">
       <Link to="/dashboard" className="back-link">← All forms</Link>
       <div className="form-detail-heading">
-        <div><span className="eyebrow">FORM REVIEW</span><h1>{form.title}</h1><p className="muted">{form.description}</p></div>
-        <span className={`status-pill ${form.status}`}>{form.status === "approved" ? "Approved" : "Needs review"}</span>
+        <div><span className="eyebrow">VERSION {form.version}</span><h1>{form.title}</h1><p className="muted">{form.description}</p></div>
+        <span className={`status-pill ${form.superseded ? "superseded" : form.status}`}>{form.superseded ? "Superseded" : form.status === "approved" ? "Published" : "Draft"}</span>
       </div>
       {error && <div className="message message-error" role="alert">{error}</div>}
       {notice && <div className="message message-info" role="status">{notice}</div>}
-      <section className="upload-card">
-        <div className="upload-card-heading"><div><h2>Review the form</h2><p className="muted">{form.fields.length} fields generated from the source document.</p></div></div>
-        {form.fields.length ? <div className="form-review-fields">{form.fields.map((field) => <div className="review-field" key={field.name}><div><strong>{field.label}{field.required && <span className="required-mark"> *</span>}</strong><small>{field.type}{field.options?.length ? ` · ${field.options.join(", ")}` : ""}</small></div><span className="review-required">{field.required ? "Required" : "Optional"}</span></div>)}</div> : <p className="preview-empty">This form has no fields to review.</p>}
-        {form.status === "pending_review" && <div className="upload-footer"><span>Approve this draft to enable responses and invitations.</span><button className="button button-primary" disabled={busy} onClick={approveForm}>{busy ? "Approving…" : "Approve form"} <span>✓</span></button></div>}
-      </section>
+      {form.status === "approved" && form.reviewer_email && <p className="muted">HR reviewer · {form.reviewer_email}</p>}
+      {(form.previous_version_id || form.next_version_id || form.status === "approved") && (
+        <div className="template-actions">
+          {form.status === "approved" && <Link className="button button-primary" to={`/forms/${form.id}/submissions`}>View submitted responses</Link>}
+          {form.published_url && <Link className="button button-outline" to={form.published_url}>Open published form</Link>}
+          {form.previous_version_id && <Link className="button button-outline" to={`/forms/${form.previous_version_id}`}>← Version {form.version - 1}</Link>}
+          {form.next_version_id && <Link className="button button-outline" to={`/forms/${form.next_version_id}`}>{form.superseded ? `Version ${form.version + 1} →` : "Edit revision draft"}</Link>}
+          {form.status === "approved" && !form.next_version_id && <button className="button button-outline" onClick={createRevision} disabled={busy}>{busy ? "Creating draft…" : "Create revision"}</button>}
+          {form.published_url && <CopyPublishedFormLink url={form.published_url} />}
+        </div>
+      )}
+      {form.status === "pending_review" && (
+        <TemplateEditor key={form.id} form={form} onSave={saveDraft} onPublish={publishDraft} Preview={FormEntry} />
+      )}
       {form.status === "approved" && (
         <>
-          <section className="generated-preview">
+          {form.superseded && <details className="generated-preview template-preview">
+            <summary>Preview this version</summary>
+            <FormEntry fields={form.fields} />
+          </details>}
+          {form.submission_url && <section className="generated-preview">
             <div className="generated-preview-heading"><div><span className="eyebrow">HR RESPONSE</span><h2>Complete this form as HR</h2><p>Your answers are saved to this form.</p></div></div>
             <FormEntry fields={form.fields} onSubmit={submitAsHR} submitLabel="Save HR response" />
-          </section>
-          <section className="upload-card employer-invite-card">
-            <div className="upload-card-heading"><div><h2>Invite a recipient</h2><p className="muted">The recipient verifies their email before opening the form.</p></div></div>
-            <form className="assignment-form" onSubmit={sendInvitation}>
-              <label htmlFor="recipient-email">Recipient email</label>
-              <div className="invite-link-row">
-                <input id="recipient-email" type="email" value={recipientEmail} onChange={(event) => setRecipientEmail(event.target.value)} required placeholder="name@company.com" />
-                <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Sending…" : "Send invitation"}</button>
-              </div>
-            </form>
-            <div className="assignment-list">
-              <h3>Invitations</h3>
-              {emailInvitations.length ? emailInvitations.map((invitation) => (
-                <div className="assignment-row" key={invitation.id}>
-                  <span><strong>{invitation.recipient_email}</strong><small>{invitation.first_name ? `${invitation.first_name} ${invitation.last_name}` : "Name pending verification"}</small></span>
-                  <span className={`status-pill ${invitation.status}`}>{invitation.status === "in_progress" ? "In progress" : invitation.status === "submitted" ? "Submitted" : "Sent"}</span>
-                </div>
-              )) : <p className="preview-empty">No invitations sent yet.</p>}
-            </div>
-          </section>
+          </section>}
+          <FormInvitations path={`/api/forms/${formId}/email-invitations`} token={token} request={apiRequest} />
         </>
       )}
-      <section className="recent-section">
-        <div className="section-title-row"><div><h2>Submitted responses</h2><p className="muted">HR and invited recipient submissions</p></div><span className="field-count">{submissions.length} total</span></div>
-        {form.storage_schema && (
-          <form className="submission-filters" onSubmit={applySubmissionFilters}>
-            {form.storage_schema.fields.map((storageField) => {
-              const field = form.fields.find((item) => item.name === storageField.name);
-              const values = filterValues[storageField.name] || {};
-              return (
-                <div className="submission-filter" key={storageField.name}>
-                  <label htmlFor={`filter-${storageField.name}`}>{field?.label || storageField.name}</label>
-                  {field?.type === "select" || field?.type === "radio" || storageField.storage_type === "text_array" ? (
-                    <select
-                      id={`filter-${storageField.name}`}
-                      value={values.value || ""}
-                      onChange={(event) => updateFilterValue(storageField.name, "value", event.target.value)}
-                    >
-                      <option value="">All</option>
-                      {(field?.options || []).map((option) => <option key={option} value={option}>{option}</option>)}
-                    </select>
-                  ) : storageField.storage_type === "number" ? (
-                    <div className="filter-range">
-                      <input
-                        aria-label={`${field?.label || storageField.name} minimum`}
-                        type="number"
-                        value={values.min || ""}
-                        onChange={(event) => updateFilterValue(storageField.name, "min", event.target.value)}
-                        placeholder="Min"
-                      />
-                      <input
-                        aria-label={`${field?.label || storageField.name} maximum`}
-                        type="number"
-                        value={values.max || ""}
-                        onChange={(event) => updateFilterValue(storageField.name, "max", event.target.value)}
-                        placeholder="Max"
-                      />
-                    </div>
-                  ) : storageField.storage_type === "date" ? (
-                    <div className="filter-range">
-                      <input
-                        aria-label={`${field?.label || storageField.name} start date`}
-                        type="date"
-                        value={values.from || ""}
-                        onChange={(event) => updateFilterValue(storageField.name, "from", event.target.value)}
-                      />
-                      <input
-                        aria-label={`${field?.label || storageField.name} end date`}
-                        type="date"
-                        value={values.to || ""}
-                        onChange={(event) => updateFilterValue(storageField.name, "to", event.target.value)}
-                      />
-                    </div>
-                  ) : storageField.storage_type === "boolean" ? (
-                    <select
-                      id={`filter-${storageField.name}`}
-                      value={values.value || ""}
-                      onChange={(event) => updateFilterValue(storageField.name, "value", event.target.value)}
-                    >
-                      <option value="">All</option>
-                      <option value="true">Yes</option>
-                      <option value="false">No</option>
-                    </select>
-                  ) : (
-                    <input
-                      id={`filter-${storageField.name}`}
-                      type="search"
-                      value={values.value || ""}
-                      onChange={(event) => updateFilterValue(storageField.name, "value", event.target.value)}
-                      placeholder="Contains…"
-                    />
-                  )}
-                </div>
-              );
-            })}
-            <div className="submission-filter-actions">
-              <button className="button button-primary" type="submit" disabled={filtersBusy}>{filtersBusy ? "Filtering…" : "Apply filters"}</button>
-              <button className="button button-outline" type="button" onClick={clearSubmissionFilters} disabled={filtersBusy}>Clear</button>
-            </div>
-          </form>
-        )}
-        {form.status === "approved" && !form.storage_schema && (
-          <p className="preview-empty">Filters are available for forms approved after typed storage was enabled.</p>
-        )}
-        {submissions.length ? (
-          <div className="submission-list">
-            {submissions.map((submission) => (
-              <article className="submission-card" key={submission.id}>
-                <div className="submission-heading"><strong>{submission.respondent_type === "hr" ? "HR response" : `${submission.respondent_first_name || ""} ${submission.respondent_last_name || ""} · ${submission.respondent_email || "Recipient"}`}</strong><small>{new Date(submission.submitted_at).toLocaleString()}</small></div>
-                {Object.entries(submission.responses).map(([name, value]) => {
-                  const field = form.fields.find((item) => item.name === name);
-                  return <div className="submission-answer" key={name}><span>{field?.label || name}</span><strong>{Array.isArray(value) ? value.join(", ") : String(value)}</strong></div>;
-                })}
-              </article>
-            ))}
-          </div>
-        ) : <div className="empty-state compact-empty"><strong>No responses yet</strong><p>HR and invited recipient submissions will appear here.</p></div>}
-      </section>
     </div>
   );
 }
 
 function EmailFormInvitationPage() {
   const { token } = useParams();
+  return <EmailFormInvitation key={token} token={token} />;
+}
+
+function EmailFormInvitation({ token }) {
   const [invitation, setInvitation] = useState(null);
   const [codeRequested, setCodeRequested] = useState(false);
   const [verificationCode, setVerificationCode] = useState("");
@@ -878,6 +568,8 @@ function EmailFormInvitationPage() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [review, setReview] = useState(null);
+  const path = `/api/public/form-invitations/${token}`;
 
   useEffect(() => {
     let active = true;
@@ -918,7 +610,9 @@ function EmailFormInvitationPage() {
       });
       setSessionToken(result.session_token);
       setProfileRequired(result.profile_required);
-      if (!result.profile_required) {
+      if (result.submitted) {
+        await loadSubmissionStatus(result.session_token);
+      } else if (!result.profile_required) {
         await loadInvitedForm(result.session_token);
       }
     } catch (requestError) {
@@ -947,13 +641,39 @@ function EmailFormInvitationPage() {
     }
   }
 
-  async function submitResponse(responses) {
-    await apiRequest(`/api/public/form-invitations/${token}/submissions`, {
+  async function submitResponse(payload) {
+    const result = await apiRequest(form.submission_url, {
       token: sessionToken,
       method: "POST",
-      body: JSON.stringify({ responses }),
+      body: JSON.stringify(payload),
     });
+    setReview(result.review);
     setSubmitted(true);
+  }
+
+  async function loadSubmissionStatus(accessToken) {
+    const result = await apiRequest(`/api/public/form-invitations/${token}/submission-status`, { token: accessToken });
+    setReview(result.review);
+    setSubmitted(true);
+    setNotice("");
+  }
+
+  function recordInvitedReceipt(receipt) {
+    setSessionToken(receipt.session_token);
+    setReview(receipt.review);
+    setSubmitted(true);
+  }
+
+  async function refreshSubmissionStatus() {
+    setBusy(true);
+    setError("");
+    try {
+      await loadSubmissionStatus(sessionToken);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -965,7 +685,12 @@ function EmailFormInvitationPage() {
             <span className="eyebrow">RESPONSE SAVED</span>
             <h1>Thank you</h1>
             <p className="muted">Your response has been submitted successfully.</p>
+            {review && <p role="status">{reviewLabels[review.status]}</p>}
+            <ApprovalSteps review={review} />
+            {review?.status === "pending" && <button className="button button-outline" disabled={busy} onClick={refreshSubmissionStatus}>Refresh status</button>}
           </>
+        ) : invitation.verify_after_fill && !invitation.submitted ? (
+          <VerifyInvitedResponse path={path} invitation={invitation} request={apiRequest} FormEntry={FormEntry} onComplete={recordInvitedReceipt} />
         ) : form ? (
           <>
             <span className="eyebrow">INVITED FORM</span>
@@ -988,7 +713,7 @@ function EmailFormInvitationPage() {
           <>
             <span className="eyebrow">EMAIL VERIFICATION</span>
             <h1>{invitation.form_title}</h1>
-            <p className="muted">Enter the 8-digit code sent to {invitation.recipient_hint}. The invitation link alone does not grant access.</p>
+            <p className="muted">Enter the 8-digit code sent to {invitation.recipient_hint}.</p>
             <form className="preview-form" onSubmit={verifyCode}>
               <div className="preview-field"><label htmlFor="invitation-code">Verification code</label><input id="invitation-code" inputMode="numeric" pattern="[0-9]{8}" maxLength={8} autoComplete="one-time-code" value={verificationCode} onChange={(event) => setVerificationCode(event.target.value)} required /></div>
               <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Verifying…" : "Verify email"}</button>
@@ -998,7 +723,7 @@ function EmailFormInvitationPage() {
           <>
             <span className="eyebrow">PRIVATE INVITATION</span>
             <h1>{invitation.form_title}</h1>
-            <p className="muted">Request a one-time verification code sent to {invitation.recipient_hint} to access this form.</p>
+            <p className="muted">Request a one-time verification code sent to {invitation.recipient_hint} to {invitation.submitted ? "check the status of your response" : "access this form"}.</p>
             <form className="preview-form" onSubmit={requestCode}>
               <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Sending…" : "Send verification code"}</button>
             </form>
@@ -1011,34 +736,119 @@ function EmailFormInvitationPage() {
   );
 }
 
-export default function App() {
-  const { getToken, isLoaded, isSignedIn } = useAuth();
-  const { user } = useUser();
+function AccessPage({ title, children }) {
+  return (
+    <main className="auth-page">
+      <section className="auth-panel">
+        <Brand />
+        <div className="auth-content"><h1>{title}</h1>{children}</div>
+        <UserButton />
+      </section>
+    </main>
+  );
+}
+
+function workspaceReturn(path) {
+  return /^\/(?:reviews|validforms)(?:\/[a-zA-Z0-9-]+)?$|^\/my-submissions$/.test(path) ? path : "";
+}
+
+function WorkspaceRoutes() {
+  const { getToken, isLoaded, isSignedIn, userId } = useAuth();
+  const location = useLocation();
+  const [access, setAccess] = useState(null);
+  const [checkCount, setCheckCount] = useState(0);
   const getApiToken = useCallback(async () => {
     const token = await getToken();
     if (!token) throw new Error("Your Clerk session has expired. Sign in again.");
     return token;
   }, [getToken]);
-  const email = user?.primaryEmailAddress?.emailAddress || "";
 
   useEffect(() => {
-    if (isLoaded && !isSignedIn) sessionStorage.removeItem("active-generation-job-id");
-  }, [isLoaded, isSignedIn]);
+    if (!isLoaded) return;
+    if (!isSignedIn) {
+      sessionStorage.removeItem(ACTIVE_GENERATION_JOB);
+      setAccess(null);
+      return;
+    }
+    let active = true;
+    apiRequest("/api/auth/me", { token: getApiToken })
+      .then((account) => { if (active) setAccess({ userId, account }); })
+      .catch((error) => { if (active) setAccess({ userId, error: error.message }); });
+    return () => { active = false; };
+  }, [isLoaded, isSignedIn, userId, getApiToken, checkCount]);
 
-  if (!isLoaded) {
-    return <main className="auth-page"><section className="auth-panel">Loading your workspace…</section></main>;
+  function checkAccess() {
+    setAccess(null);
+    setCheckCount((count) => count + 1);
   }
 
+  if (!isLoaded || (isSignedIn && (!access || access.userId !== userId))) {
+    return <main className="auth-page"><section className="auth-panel">Loading your workspace…</section></main>;
+  }
+  if (isSignedIn && access.error) {
+    return <AccessPage title="Workspace access"><p role="alert">{access.error}</p><button className="button button-primary" onClick={checkAccess}>Try again</button></AccessPage>;
+  }
+
+  const account = isSignedIn ? access.account : null;
+  const isAdmin = account?.role === "admin";
+  const isAF = account?.role === "af";
+  const approved = account?.access_status === "approved";
+  const home = isAdmin ? "/dashboard" : isAF ? "/reviews" : "/validforms";
+  const returnTo = workspaceReturn(new URLSearchParams(location.search).get("returnTo") || "");
+  const workspacePath = workspaceReturn(location.pathname);
+  const signInPath = workspacePath ? `/sign-in?returnTo=${encodeURIComponent(workspacePath)}` : "/sign-in";
+  const loginDestination = approved ? returnTo || home : `/access${location.search}`;
+  const pageProps = { token: getApiToken, request: apiRequest };
+
+  function workspacePage(child) {
+    if (!account) return <Navigate to={signInPath} replace />;
+    if (!approved) return <Navigate to={workspacePath ? `/access?returnTo=${encodeURIComponent(workspacePath)}` : "/access"} replace />;
+    return <AppShell account={account}>{child}</AppShell>;
+  }
+
+  function adminPage(child) {
+    if (!account) return <Navigate to="/admin/login" replace />;
+    if (!isAdmin) return <AccessPage title="Administrator access required"><Link className="back-link" to={approved ? home : "/access"}>Return to your workspace</Link></AccessPage>;
+    return <AppShell account={account}>{child}</AppShell>;
+  }
+
+  const routes = (
+    <Routes>
+      <Route path="/" element={<Navigate to={account ? approved ? home : "/access" : "/sign-in"} replace />} />
+      <Route path="/sign-in/*" element={account ? <Navigate to={loginDestination} replace /> : <AuthPage mode="sign-in" returnTo={returnTo} />} />
+      <Route path="/sign-up/*" element={account ? <Navigate to={loginDestination} replace /> : <AuthPage mode="sign-up" returnTo={returnTo} />} />
+      <Route path="/admin/login/*" element={account ? <Navigate to="/admin" replace /> : <AuthPage mode="admin" />} />
+      <Route path="/access" element={!account ? <Navigate to="/sign-in" replace /> : approved ? <Navigate to={returnTo || home} replace /> : (
+        <AccessPage title={account.access_status === "rejected" ? "Workspace access declined" : "Awaiting workspace access"}>
+          <p className="muted">{account.access_status === "rejected" ? "Contact your administrator about your access request." : "An administrator needs to approve your account before you can enter the workspace."}</p>
+          <button className="button button-outline" onClick={checkAccess}>Check access again</button>
+        </AccessPage>
+      )} />
+      <Route path="/admin" element={adminPage(<AdminAccountsPage {...pageProps} />)} />
+      <Route path="/dashboard" element={account && !isAdmin ? <Navigate to={approved ? home : "/access"} replace /> : adminPage(<Dashboard token={getApiToken} />)} />
+      <Route path="/generate" element={adminPage(<GeneratePage token={getApiToken} />)} />
+      <Route path="/forms/:formId" element={adminPage(<FormDetailPage token={getApiToken} />)} />
+      <Route path="/forms/:formId/submissions" element={adminPage(<FormSubmissionsPage {...pageProps} />)} />
+      <Route path="/validforms" element={workspacePage(isAF ? <Navigate to={home} replace /> : <ValidFormsPage {...pageProps} />)} />
+      <Route path="/validforms/:formId" element={workspacePage(isAF ? <Navigate to={home} replace /> : <PublishedFormPage {...pageProps} FormEntry={FormEntry} canSendInvitations={account?.role === "hr"} />)} />
+      <Route path="/my-submissions" element={workspacePage(<MySubmissionsPage {...pageProps} />)} />
+      <Route path="/reviews/:submissionId?" element={workspacePage(<SubmissionReviewsPage {...pageProps} />)} />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+
+  return isAdmin ? (
+    <GenerationProvider key={userId} token={getApiToken} request={apiRequest} apiUrl={API_URL}>
+      {routes}
+    </GenerationProvider>
+  ) : routes;
+}
+
+export default function App() {
   return (
     <Routes>
-      <Route path="/" element={<Navigate to={isSignedIn ? "/dashboard" : "/sign-in"} replace />} />
-      <Route path="/sign-in/*" element={isSignedIn ? <Navigate to="/dashboard" replace /> : <AuthPage mode="sign-in" />} />
-      <Route path="/sign-up/*" element={isSignedIn ? <Navigate to="/dashboard" replace /> : <AuthPage mode="sign-up" />} />
-      <Route path="/dashboard" element={isSignedIn ? <AppShell email={email}><Dashboard token={getApiToken} /></AppShell> : <Navigate to="/sign-in" replace />} />
-      <Route path="/generate" element={isSignedIn ? <AppShell email={email}><GeneratePage token={getApiToken} /></AppShell> : <Navigate to="/sign-in" replace />} />
-      <Route path="/forms/:formId" element={isSignedIn ? <AppShell email={email}><FormDetailPage token={getApiToken} /></AppShell> : <Navigate to="/sign-in" replace />} />
       <Route path="/respond/:token" element={<EmailFormInvitationPage />} />
-      <Route path="*" element={<Navigate to={isSignedIn ? "/dashboard" : "/sign-in"} replace />} />
+      <Route path="*" element={<WorkspaceRoutes />} />
     </Routes>
   );
 }

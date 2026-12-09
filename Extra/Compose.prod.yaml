@@ -25,6 +25,8 @@ services:
     restart: unless-stopped
   storage-ai-service:
     restart: unless-stopped
+  pdf-generator:
+    restart: unless-stopped
 volumes:
   caddy-data:
   caddy-config:
