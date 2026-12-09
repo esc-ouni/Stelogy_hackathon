@@ -1,4 +1,12 @@
 export default {
+  "Approvals": "Approbations",
+  "Continue browsing": "Poursuivre la navigation",
+  "Drafts awaiting approval": "Brouillons à approuver",
+  "No drafts are awaiting approval.": "Aucun brouillon à approuver.",
+  "No import notifications yet.": "Aucune notification d’import pour le moment.",
+  "Notifications": "Notifications",
+  "Ready for review. {forms}": "Prêt pour la révision. {forms}",
+  "Review draft": "Examiner le brouillon",
   "Language": "Langue",
   "RH Flow — HR forms and approvals": "RH Flow — Formulaires et validations RH",
   "RH Flow home": "Accueil RH Flow",

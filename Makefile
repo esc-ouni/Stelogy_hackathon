@@ -13,7 +13,7 @@ RH_FLOW_WEB_PORT ?= 8080
 
 .PHONY: prod-up prod-logs prod-stop prod-down prod-clean demo-accounts showcase-up showcase-accounts showcase-stop
 
-.PHONY: help up stop down restart re recreate build rebuild logs logs-be logs-fe 	status monitor shell-be shell-fe check clean
+.PHONY: help up stop down restart re recreate build rebuild logs logs-ai logs-be logs-fe 	status monitor shell-be shell-fe check clean
 
 # Help
 help:
@@ -37,6 +37,7 @@ help:
 		'  make build        Build images' \
 		'  make rebuild      Build images without cache' \
 		'  make logs         Follow logs (optionally set SERVICE=backend)' \
+		'  make logs-ai      Show the most recent saved AI generation events' \
 		'  make logs-be      Follow backend logs' \
 		'  make logs-fe      Follow frontend logs' \
 		'  make status       Show container status' \
@@ -107,6 +108,9 @@ clean:
 # Logs and status
 logs:
 	$(DC) logs --follow $(SERVICE)
+
+logs-ai:
+	$(DC) exec -T ai-service tail -n 100 /var/log/ai-service/generation.jsonl
 
 logs-be:
 	$(DC) logs --follow backend

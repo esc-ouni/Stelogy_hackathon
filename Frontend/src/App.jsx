@@ -12,6 +12,7 @@ import { ThemeToggle } from "./theme.jsx";
 import Brand from "./Brand.jsx";
 import { roleLabels } from "./roles.js";
 import { useRecord } from "./useRecord.js";
+import ImportNotifications, { ImportNotificationProvider } from "./ImportNotifications.jsx";
 
 const TemplatesPage = lazy(() => import("./TemplatesPage.jsx"));
 const DossiersPage = lazy(() => import("./DossiersPage.jsx"));
@@ -68,6 +69,7 @@ function AppShell({ children, profile, name }) {
         <span className="nav-heading">{t("WORKSPACE")}</span>
         <nav className="side-nav" aria-label={t("Main navigation")}>
           <NavLink className="nav-link" to="/templates" aria-label={t("Templates")} title={t("Templates")}><span className="nav-icon" aria-hidden="true">▦</span> {t("Templates")}</NavLink>
+          {(roles.includes("template_admin") || roles.includes("hr_manager")) && <NavLink className="nav-link" to="/approvals" aria-label={t("Approvals")} title={t("Approvals")}><span className="nav-icon" aria-hidden="true">✓</span> {t("Approvals")}</NavLink>}
           <NavLink className="nav-link" to="/dossiers" aria-label={t("Dossiers")} title={t("Dossiers")}><span className="nav-icon" aria-hidden="true">☷</span> {t("Dossiers")}</NavLink>
           {roles.includes("template_admin") && <NavLink className="nav-link" to="/generate" aria-label={t("Import Word")} title={t("Import Word")}><span className="nav-icon" aria-hidden="true">＋</span> {t("Import Word")}</NavLink>}
           <NavLink className="nav-link" to="/account" aria-label={t("Your account")} title={t("Your account")}><span className="nav-icon" aria-hidden="true">◎</span> {t("Your account")}</NavLink>
@@ -85,7 +87,10 @@ function AppShell({ children, profile, name }) {
               {roles.map((role) => <li className="role-badge" key={role}>{t(roleLabels[role] || role)}</li>)}
             </ul>
           </div>
-          <div className="appearance-controls"><LanguagePicker /><ThemeToggle /></div>
+          <div className="appearance-controls">
+            {roles.includes("template_admin") && <ImportNotifications />}
+            <LanguagePicker /><ThemeToggle />
+          </div>
         </header>
         <Suspense fallback={<p className="page-content muted" role="status">{t("Loading page…")}</p>}>{children}</Suspense>
       </main>
@@ -131,17 +136,20 @@ export default function App() {
     : <Navigate to={home} replace />;
 
   return (
-    <Routes>
-      <Route path="/" element={<Navigate to={home} replace />} />
-      <Route path="/sign-in/*" element={isSignedIn ? <Navigate to={home} replace /> : <AuthPage mode="sign-in" />} />
-      <Route path="/sign-up/*" element={isSignedIn ? <Navigate to={home} replace /> : <AuthPage mode="sign-up" />} />
-      <Route path="/templates" element={workspace(<TemplatesPage token={getApiToken} />)} />
-      <Route path="/templates/:formId" element={workspace(<TemplateEditor token={getApiToken} />, canEditTemplates)} />
-      <Route path="/dossiers" element={workspace(<DossiersPage token={getApiToken} />)} />
-      <Route path="/dossiers/:dossierId" element={workspace(<DossierPage token={getApiToken} />)} />
-      <Route path="/account" element={workspace(<AccountPage profile={profile} name={name} />)} />
-      <Route path="/generate" element={workspace(<ImportPage token={getApiToken} />, roles.includes("template_admin"))} />
-      <Route path="*" element={<Navigate to={home} replace />} />
-    </Routes>
+    <ImportNotificationProvider key={sessionId} enabled={roles.includes("template_admin")} token={getApiToken}>
+      <Routes>
+        <Route path="/" element={<Navigate to={home} replace />} />
+        <Route path="/sign-in/*" element={isSignedIn ? <Navigate to={home} replace /> : <AuthPage mode="sign-in" />} />
+        <Route path="/sign-up/*" element={isSignedIn ? <Navigate to={home} replace /> : <AuthPage mode="sign-up" />} />
+        <Route path="/templates" element={workspace(<TemplatesPage token={getApiToken} />)} />
+        <Route path="/approvals" element={workspace(<TemplatesPage token={getApiToken} draftsOnly />, canEditTemplates)} />
+        <Route path="/templates/:formId" element={workspace(<TemplateEditor token={getApiToken} />, canEditTemplates)} />
+        <Route path="/dossiers" element={workspace(<DossiersPage token={getApiToken} />)} />
+        <Route path="/dossiers/:dossierId" element={workspace(<DossierPage token={getApiToken} />)} />
+        <Route path="/account" element={workspace(<AccountPage profile={profile} name={name} />)} />
+        <Route path="/generate" element={workspace(<ImportPage token={getApiToken} />, roles.includes("template_admin"))} />
+        <Route path="*" element={<Navigate to={home} replace />} />
+      </Routes>
+    </ImportNotificationProvider>
   );
 }

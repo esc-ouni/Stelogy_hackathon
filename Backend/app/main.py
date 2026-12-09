@@ -27,6 +27,7 @@ from sqlalchemy.orm import defer
 
 from app.database import Base, SessionLocal, engine, get_db
 from app.documents import document_request, generation_models
+from app.generation_notifications import notify_generation_complete, router as generation_notifications_router
 from app.localization import enable_localization, translate_import_warning
 from app.models import Form, FormGenerationJob, HRUser, TemplateWorkflow
 from app.pagination import PageParams
@@ -137,6 +138,7 @@ async def lifespan(application: FastAPI):
 
 app = FastAPI(title="RH Flow API", version="0.1.0", lifespan=lifespan)
 enable_localization(app)
+app.include_router(generation_notifications_router)
 
 def as_generation_job_read(job: FormGenerationJob) -> FormGenerationJobRead:
     return FormGenerationJobRead(
@@ -182,7 +184,10 @@ async def process_generation_job(job_id, filename, document, model):
     failure = None
     drafts = []
     try:
-        response = await document_request("/api/forms/generate", filename, document, timeout=GENERATION_RESPONSE_TIMEOUT, model=model)
+        response = await document_request(
+            "/api/forms/generate", filename, document,
+            timeout=GENERATION_RESPONSE_TIMEOUT, model=model, job_id=job_id,
+        )
         if response.is_success:
             payload = response.json()
             drafts = GeneratedForms.model_validate(payload if "forms" in payload else {"forms": [payload]}).forms
@@ -197,12 +202,14 @@ async def process_generation_job(job_id, filename, document, model):
         job = await db.get(FormGenerationJob, job_id, options=[defer(FormGenerationJob.document_data)])
         if job is None or job.status != "processing":
             return
-        await store_generation_drafts(db, job, drafts, failure)
+        forms = await store_generation_drafts(db, job, drafts, failure)
         await db.commit()
+        if job.status == "completed":
+            await notify_generation_complete(job.owner_id, job.id, forms)
 
 
 async def store_generation_drafts(db, job, drafts=(), failure=None):
-    ids = []
+    forms = []
     for draft in drafts or (None,):
         validator = draft.validator if draft else None
         form = Form(
@@ -213,7 +220,7 @@ async def store_generation_drafts(db, job, drafts=(), failure=None):
         )
         db.add(form)
         await db.flush()
-        ids.append(form.id)
+        forms.append({"id": form.id, "title": form.title})
         db.add(TemplateWorkflow(
             form_id=form.id, family_id=form.id, version=1, managers=[],
             validator_proposal=validator.model_dump() if validator else None,
@@ -223,13 +230,14 @@ async def store_generation_drafts(db, job, drafts=(), failure=None):
             signers=[step.model_dump() for step in draft.signers] if draft else [],
             allow_attachments=any(field["type"] == "attachment" for field in form.form_fields),
         ))
-    job.form_ids = ids
-    job.form_id = ids[0]
+    job.form_ids = [form["id"] for form in forms]
+    job.form_id = job.form_ids[0]
     warnings = list(dict.fromkeys(draft.analysis_warning for draft in drafts if draft.analysis_warning))
     if warnings:
         failure = " ".join(warnings)
     job.error = failure
     job.status = "failed" if failure and not any(draft.fields for draft in drafts) else "completed"
+    return forms
 
 
 async def generation_worker(wakeup: asyncio.Event) -> None:

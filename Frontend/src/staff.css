@@ -70,3 +70,25 @@
 }
 .auth-page:not(:has(.auth-art)) { display: flex; justify-content: center; }
 .auth-page:not(:has(.auth-art)) .auth-panel { width: min(100%, 550px); padding: 32px; }
+
+.import-notifications { position: relative; }
+.import-notifications summary { white-space: nowrap; }
+.import-notification-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.import-notification-list {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(290px, 60vw);
+  max-height: 45vh;
+  overflow: auto;
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  background: light-dark(white, var(--dark-surface));
+  box-shadow: 0 10px 26px #0002;
+  list-style: none;
+}
+.import-notification-list li { padding: 6px 0; overflow-wrap: anywhere; }

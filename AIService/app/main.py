@@ -4,20 +4,22 @@ import logging
 import os
 import re
 from io import BytesIO
-from typing import Literal
+from typing import Annotated, Literal
+from uuid import uuid4
 from zipfile import BadZipFile
 
 from docx import Document
 from docx.oxml.xmlchemy import BaseOxmlElement
 from docx.opc.exceptions import PackageNotFoundError
 from docx.text.paragraph import Paragraph
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from httpx import HTTPError
 from lxml.etree import XMLSyntaxError
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 from pydantic import BaseModel, Field, StrictInt, ValidationError, field_validator, model_validator
 
 from app.draft_source import candidate_fields, source_title, unique_field_name
+from app.generation_logs import GenerationTrace
 from app.models_catalog import available_chat_models
 
 MAX_FILE_SIZE = 20 * 1024 * 1024
@@ -299,14 +301,35 @@ def completion_diagnostics(completion: object) -> dict[str, object]:
     return diagnostics
 
 
-async def detect_form_sections(client: AsyncOpenAI, model: str, document_text: str) -> list[str]:
+async def complete_with_budget(client, trace: GenerationTrace, messages, budgets, **context):
+    for attempt, max_tokens in enumerate(budgets, start=1):
+        trace.event("provider_attempt_started", attempt=attempt, max_tokens=max_tokens, **context)
+        completion = await client.chat.completions.create(
+            model=trace.model,
+            messages=messages,
+            max_tokens=max_tokens,
+            **model_options(trace.model),
+        )
+        diagnostics = completion_diagnostics(completion)
+        usage = getattr(completion, "usage", None)
+        trace.event(
+            "provider_attempt_finished", attempt=attempt, max_tokens=max_tokens,
+            prompt_tokens=getattr(usage, "prompt_tokens", None),
+            completion_tokens=getattr(usage, "completion_tokens", None),
+            **diagnostics, **context,
+        )
+        if diagnostics.get("finish_reason") != "length":
+            return completion
+        if attempt < len(budgets):
+            trace.event("provider_retry", next_max_tokens=budgets[attempt], **context)
+    raise GenerationOutputError("AIHubMix reached its output limit after retrying.")
+
+
+async def detect_form_sections(client: AsyncOpenAI, trace: GenerationTrace, document_text: str) -> list[str]:
     lines = document_text.splitlines()
     numbered_text = "\n".join(f"{number}: {line}" for number, line in enumerate(lines, start=1))
-    completion = await client.chat.completions.create(
-        model=model,
-        messages=prompt_input(numbered_text, DETECTION_PROMPT),
-        max_tokens=1024,
-        **model_options(model),
+    completion = await complete_with_budget(
+        client, trace, prompt_input(numbered_text, DETECTION_PROMPT), (1024, 4096), phase="detection",
     )
     try:
         starts = FormBoundaries.model_validate_json(unwrap_json(completion_text(completion))).start_lines
@@ -344,17 +367,16 @@ def local_sections(source: str) -> list[str]:
     return [source[start:end] for start, end in zip(boundaries, boundaries[1:])]
 
 
-async def generate_sections(client: AsyncOpenAI, model: str, sections: list[str], deadline: float) -> list[GeneratedForm]:
+async def generate_sections(
+    client: AsyncOpenAI, trace: GenerationTrace, sections: list[str], deadline: float,
+) -> list[GeneratedForm]:
     slots = asyncio.Semaphore(MAX_CONCURRENT_SECTIONS)
 
-    async def generate_section(section: str) -> GeneratedForm:
+    async def generate_section(index: int, section: str) -> GeneratedForm:
         try:
             async with asyncio.timeout_at(deadline), slots:
-                completion = await client.chat.completions.create(
-                    model=model,
-                    messages=prompt_input(section),
-                    max_tokens=8192,
-                    **model_options(model),
+                completion = await complete_with_budget(
+                    client, trace, prompt_input(section), (8192, 16384), phase="form", form_number=index,
                 )
             response_text = completion_text(completion)
             if not response_text.strip():
@@ -362,12 +384,13 @@ async def generate_sections(client: AsyncOpenAI, model: str, sections: list[str]
                 raise GenerationOutputError(f"AIHubMix returned no form text (finish reason: {reason}).")
             return parse_generated_form(response_text, section)
         except (APITimeoutError, TimeoutError):
+            trace.event("form_analysis_fallback", form_number=index, reason="timeout")
             return local_form(section, "AI analysis reached its time limit. Review these fields from Word.")
         except (APIConnectionError, APIStatusError, GenerationOutputError) as exc:
-            logger.info("form_analysis_fallback %s", type(exc).__name__)
+            trace.event("form_analysis_fallback", form_number=index, reason=type(exc).__name__)
             return local_form(section, "AI analysis could not finish this form. Review these fields from Word.")
 
-    return await asyncio.gather(*(generate_section(section) for section in sections))
+    return await asyncio.gather(*(generate_section(index, section) for index, section in enumerate(sections, start=1)))
 
 
 def extract_checkbox_states(element: BaseOxmlElement) -> list[str]:
@@ -471,9 +494,12 @@ async def list_models() -> dict:
 async def generate_form(
     file: UploadFile = File(...),
     model: str | None = Form(default=None, max_length=255),
+    job_id: Annotated[str | None, Header(alias="X-Generation-Job-Id", max_length=64)] = None,
 ) -> GeneratedForm | GeneratedForms:
-    selected_model = resolve_model(model)
+    trace = GenerationTrace(job_id or str(uuid4()), resolve_model(model), streaming=False)
+    trace.event("generation_started")
     document_text = await extract_uploaded_document(file)
+    trace.event("document_extracted", text_characters=len(document_text))
     api_key = os.getenv("AIHUBMIX_API_KEY")
     if api_key:
         started = asyncio.get_running_loop().time()
@@ -482,14 +508,17 @@ async def generate_form(
         try:
             try:
                 async with asyncio.timeout_at(min(started + DETECTION_TIMEOUT, deadline)):
-                    sections = await detect_form_sections(client, selected_model, document_text)
-            except (APIConnectionError, APIStatusError, GenerationOutputError, TimeoutError):
+                    sections = await detect_form_sections(client, trace, document_text)
+            except (APIConnectionError, APIStatusError, GenerationOutputError, TimeoutError) as exc:
                 sections = local_sections(document_text)
-            forms = await generate_sections(client, selected_model, sections, deadline)
+                trace.event("form_detection_fallback", reason=type(exc).__name__)
+            trace.event("forms_detected", form_count=len(sections))
+            forms = await generate_sections(client, trace, sections, deadline)
         finally:
             await client.close()
     else:
         forms = local_forms(local_sections(document_text), "AI is unavailable. Review these fields from Word.")
+    trace.event("generation_completed", form_count=len(forms))
     return forms[0] if len(forms) == 1 else GeneratedForms(forms=forms)
 
 

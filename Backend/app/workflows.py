@@ -366,7 +366,10 @@ async def attachment_response(db: AsyncSession, dossier: Dossier, attachment_id:
 router = APIRouter(prefix="/api")
 
 @router.get("/templates")
-async def templates(page: Annotated[PageParams, Depends()], user: HRUser = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def templates(
+    page: Annotated[PageParams, Depends()], drafts: bool = False,
+    user: HRUser = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+):
     latest = latest_published().subquery()
     can_request = latest.c.form_id.is_not(None)
     can_edit = template_management_scope(user, roles_for(user))
@@ -379,6 +382,8 @@ async def templates(page: Annotated[PageParams, Depends()], user: HRUser = Depen
         .outerjoin(latest, latest.c.form_id == Form.id)
         .where(or_(can_request, can_edit))
     )
+    if drafts:
+        query = query.where(Form.status == "pending_review", can_edit)
     rows = await db.execute(page.apply(query, Form))
     return [dict(row) for row in rows.mappings()]
 

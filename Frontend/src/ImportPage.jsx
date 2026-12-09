@@ -105,7 +105,10 @@ export default function ImportPage({ token }) {
     </form>
     <Feedback error={error} />
     <Feedback error={refreshError} />
-    {hasActiveJobs && <p className="message message-info" role="status">{t("Analysis continues in the background. You can leave this page and return to check your drafts.")}</p>}
+    {hasActiveJobs && <div className="message message-info">
+      <p role="status">{t("Analysis continues in the background. You can leave this page and return to check your drafts.")}</p>
+      <Link className="text-button" to="/templates">{t("Continue browsing")}</Link>
+    </div>}
     {!page.records && page.loading && <p className="muted" role="status">{t("Loading imports…")}</p>}
     {page.records?.map((job) => <section key={job.id} className="upload-card workflow-stack">
       <h2>{job.source_filename}</h2>

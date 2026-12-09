@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { apiRequest } from "./api.js";
 import { usePagedRecords } from "./usePagedRecords.js";
 import ListPagination from "./ListPagination.jsx";
+import { useLatestImport } from "./ImportNotifications.jsx";
 import { Action, Feedback, Input } from "./workflow.jsx";
 
 function InviteRequester({ formId, token }) {
@@ -54,9 +55,11 @@ function InvitationForm({ formId, token }) {
   </form>;
 }
 
-export default function TemplatesPage({ token }) {
+export default function TemplatesPage({ token, draftsOnly = false }) {
   const { t } = useLanguage();
-  const page = usePagedRecords("/api/templates", token);
+  const latestImport = useLatestImport();
+  const path = draftsOnly ? "/api/templates?drafts=true" : "/api/templates";
+  const page = usePagedRecords(path, token, undefined, latestImport);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
@@ -75,13 +78,13 @@ export default function TemplatesPage({ token }) {
   }
 
   return <div className="page-content workflow-page">
-    <h1>{t("Templates")}</h1>
+    <h1>{t(draftsOnly ? "Drafts awaiting approval" : "Templates")}</h1>
     <Feedback error={error} />
     {!page.records && page.loading && <p className="muted" role="status">{t("Loading templates…")}</p>}
-    {page.records?.length === 0 && <p className="muted">{t("No templates are available.")}</p>}
+    {page.records?.length === 0 && <p className="muted">{t(draftsOnly ? "No drafts are awaiting approval." : "No templates are available.")}</p>}
     <div className="form-list">{page.records?.map((form) => <article className="form-list-item" key={form.id}>
       <div className="form-list-copy"><strong>{form.title}</strong><small>{t(form.status === "approved" ? "Published" : "Draft")}{form.version ? ` · ${t("Version {number}", { number: form.version })}` : ""}</small></div>
-      {form.can_edit && <Link className="button button-outline" to={`/templates/${form.id}`}>{t("Open template")}</Link>}
+      {form.can_edit && <Link className="button button-outline" to={`/templates/${form.id}`}>{t(draftsOnly ? "Review draft" : "Open template")}</Link>}
       {form.can_request && <Action primary disabled={busy} onClick={() => create(form.id)}>{t("Start request")}</Action>}
       {form.can_edit && form.can_request && <InviteRequester formId={form.id} token={token} />}
     </article>)}</div>

@@ -4,7 +4,7 @@ import { apiRequest } from "./api.js";
 const PAGE_SIZE = 12;
 const initialPage = { records: null, next: null, loading: true, error: "" };
 
-export function usePagedRecords(path, token, language) {
+export function usePagedRecords(path, token, language, revision) {
   const [page, setPage] = useState(initialPage);
   const request = useRef(null);
 
@@ -18,7 +18,8 @@ export function usePagedRecords(path, token, language) {
     if (before) query.set("before", before);
 
     try {
-      const result = await apiRequest(`${path}?${query}`, { token, signal });
+      const separator = path.includes("?") ? "&" : "?";
+      const result = await apiRequest(`${path}${separator}${query}`, { token, signal });
       if (signal.aborted) return;
       const records = result.slice(0, PAGE_SIZE);
       const next = result.length > PAGE_SIZE ? records.at(-1).id : null;
@@ -41,7 +42,7 @@ export function usePagedRecords(path, token, language) {
       request.current?.abort();
       request.current = null;
     };
-  }, [fetchPage, language]);
+  }, [fetchPage, language, revision]);
 
   const updateRecords = useCallback((update) => {
     setPage((current) => ({ ...current, records: update(current.records || []) }));

@@ -29,12 +29,12 @@ def upload_docx(*, two_forms: bool = False) -> UploadFile:
     return UploadFile(filename="source.docx", file=BytesIO(create_docx(two_forms=two_forms)))
 
 
-def completion(payload):
+def completion(payload, reason="stop"):
     return SimpleNamespace(
         choices=[
             SimpleNamespace(
                 message=SimpleNamespace(content=json.dumps(payload)),
-                finish_reason="stop",
+                finish_reason=reason,
             )
         ]
     )
@@ -75,6 +75,25 @@ class FormGenerationTests(unittest.IsolatedAsyncioTestCase):
             "test-model",
         )
         self.assertNotIn("input", client.chat.completions.create.await_args.kwargs)
+
+    async def test_retries_truncated_generation_with_larger_budget(self):
+        expected = generated_form("Demande de congé", "depart", "Date de départ", "date")
+        client = AsyncMock()
+        client.chat.completions.create.side_effect = [
+            completion({"start_lines": [1]}),
+            completion({}, reason="length"),
+            completion(expected),
+        ]
+
+        with (
+            patch.dict(os.environ, {"AIHUBMIX_API_KEY": "test-key"}),
+            patch("app.main.AsyncOpenAI", return_value=client),
+        ):
+            result = await generate_form(upload_docx(), model="test-model", job_id="job")
+
+        self.assertEqual(result.title, expected["title"])
+        _, first, retry = client.chat.completions.create.await_args_list
+        self.assertGreater(retry.kwargs["max_tokens"], first.kwargs["max_tokens"])
 
     async def test_split_forms_keep_document_order(self):
         forms = [generated_form("Congés", "date", "Date", "date"),

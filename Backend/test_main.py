@@ -28,6 +28,39 @@ def create_minimal_docx() -> bytes:
 
 
 class BackendTests(unittest.TestCase):
+    def test_generation_socket_authenticates_and_registers_only_its_owner(self):
+        from unittest.mock import AsyncMock, patch
+
+        from fastapi.testclient import TestClient
+        from app.generation_notifications import connections, notify_generation_complete
+
+        owner = SimpleNamespace(id="owner", email="owner@example.com")
+        origin = "http://localhost:8080"
+        forms = [{"id": "leave", "title": "Leave request"}, {"id": "expenses", "title": "Expense report"}]
+
+        async def send():
+            async with asyncio.timeout(2):
+                while owner.id not in connections:
+                    await asyncio.sleep(0)
+            await notify_generation_complete("another-owner", "private-job", forms)
+            await notify_generation_complete(owner.id, "job", forms)
+
+        with (
+            patch("app.generation_notifications.SessionLocal", return_value=AsyncMock()),
+            patch("app.generation_notifications.get_clerk_hr_user", new=AsyncMock(return_value=owner)) as auth,
+            patch.dict("os.environ", {"TEMPLATE_ADMIN_EMAILS": owner.email}),
+            patch("app.generation_notifications.CLERK_AUTHORIZED_PARTIES", {origin}),
+        ):
+            client = TestClient(app)
+            with client.websocket_connect("/api/ws/form-generation", headers={"Origin": origin}) as socket:
+                socket.send_text("test-token")
+                socket.portal.call(send)
+                self.assertEqual(socket.receive_json(), {
+                    "type": "generation_completed", "job_id": "job", "forms": forms,
+                })
+            self.assertEqual(auth.await_args.args[0], "test-token")
+            self.assertNotIn(owner.id, connections)
+
     def test_api_health_route_is_available(self):
         self.assertIn("/api/health", set(app.openapi()["paths"]))
         self.assertEqual(asyncio.run(health_check()), {"status": "ok"})
@@ -198,6 +231,8 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
                             extract.assert_not_awaited()
                             template = f"/api/templates/{result['form_ids'][0]}"
                             self.assertEqual((await client.get(template)).json()["fields"], [])
+                            drafts = await client.get("/api/templates", params={"drafts": "true", "limit": 1})
+                            self.assertEqual([draft["id"] for draft in drafts.json()], result["form_ids"])
                             opened = await client.get(f"{template}/source-text")
                             self.assertEqual(opened.json(), {"text": "Source preview text"})
                             self.assertEqual(opened.headers["cache-control"], "no-store")
@@ -248,10 +283,26 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
                 db.add(FormGenerationJob(id=key, owner_id="owner", source_filename="request.docx",
                                          document_data=source, status="processing"))
             await db.commit()
-        for key, response in [("successful", httpx.Response(200, json={"forms": [result, result]})),
+        second = {**result, "title": "Expense report"}
+
+        async def check_notification(owner_id, job_id, forms):
+            async with sessions() as db:
+                saved_job = await db.get(FormGenerationJob, job_id)
+                self.assertEqual(saved_job.status, "completed")
+                self.assertEqual(saved_job.owner_id, owner_id)
+                self.assertEqual(saved_job.form_ids, [form["id"] for form in forms])
+                self.assertEqual([form["title"] for form in forms], [result["title"], second["title"]])
+
+        for key, response in [("successful", httpx.Response(200, json={"forms": [result, second]})),
                               ("failed", httpx.Response(503, json={"detail": "Provider unavailable"}))]:
-            with patch("app.main.SessionLocal", sessions), patch.object(httpx.AsyncClient, "post", new=AsyncMock(return_value=response)):
+            with (
+                patch("app.main.SessionLocal", sessions),
+                patch.object(httpx.AsyncClient, "post", new=AsyncMock(return_value=response)) as post,
+                patch("app.main.notify_generation_complete", new=AsyncMock(side_effect=check_notification)) as notify,
+            ):
                 await process_generation_job(key, "request.docx", source, None)
+                self.assertEqual(post.await_args.kwargs["headers"], {"X-Generation-Job-Id": key})
+                self.assertEqual(notify.await_count, 1 if key == "successful" else 0)
             async with sessions() as db:
                 job = await db.get(FormGenerationJob, key)
                 self.assertEqual(job.document_data, source)
